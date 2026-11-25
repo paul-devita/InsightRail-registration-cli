@@ -18,13 +18,7 @@ typedef std::shared_ptr<geo::PointCloud> PointCloudSP;
 typedef Eigen::Matrix4d Mat4d;
 typedef geo::KDTreeSearchParamHybrid KDSearchParam;
 
-struct RegistrationLjs8PointCloud {
-    PointCloud cloud;
-    uint32_t width;
-    uint32_t height;
-};
-
-static void verifyLjs8Settings(const RegistrationLJS8HeightSettings& ds) {
+static void verifyLjs8HeightSettings(const RegistrationLJS8HeightSettings& ds) {
     // verify pixel_spacing
     detail::verifyNegZeroFiniteNan(ds.x_raw_pixel_spacing, "x_raw_pixel_spacing");
     detail::verifyNegZeroFiniteNan(ds.y_raw_pixel_spacing, "y_raw_pixel_spacing");
@@ -58,9 +52,9 @@ static void verifyLjs8Settings(const RegistrationLJS8HeightSettings& ds) {
  * - 'width': Width of the grid, in pixels. Guaranteed to be non-zero.
  * - 'height': Height of the grid, in pixels. Guaranteed to be non-zero.
  */
-[[nodiscard]] static RegistrationLjs8PointCloud ljs8HeightDataToPointCloud(const std::string& fp, const RegistrationLJS8HeightSettings& settings)
+[[nodiscard]] static detail::RegistrationLjs8PointCloud ljs8HeightDataToPointCloud(const std::string& fp, const RegistrationLJS8HeightSettings& settings)
 {
-    RegistrationLjs8PointCloud result{};
+    detail::RegistrationLjs8PointCloud result{};
 
     // get the raw tiff data
     std::unique_ptr<uint16_t[]> data;
@@ -124,7 +118,7 @@ static void verifyLjs8Settings(const RegistrationLJS8HeightSettings& ds) {
 
 RegistrationLJS8HeightResult detail::registerLJS8Height(const std::string &source_path, const std::string &reference_path, const RegistrationLJS8HeightSettings &device_settings, const RegistrationSettings &settings) {
     // verify the device settings
-    verifyLjs8Settings(device_settings);
+    verifyLjs8HeightSettings(device_settings);
 
     // save each point cloud
     auto [source_cloud, source_width, source_height] = ljs8HeightDataToPointCloud(source_path, device_settings);
@@ -165,14 +159,14 @@ RegistrationLJS8HeightResult detail::registerLJS8Height(const std::string &sourc
     const RegistrationResult registered = registerSingleCloud(source_cloud, reference_cloud, grid_spec, active_settings);
 
     // overall size of the resulting buffers
-    const size_t size = source_width * source_height;
+    const size_t size = registered.width * registered.height;
 
     // result to be returned
     RegistrationLJS8HeightResult result{
         .data = std::make_unique_for_overwrite<uint16_t[]>(size),
         .valid_map = registered.valid_map,
-        .width = source_width,
-        .height = source_height
+        .width = registered.width,
+        .height = registered.height
     };
 
     // for each registered pixel, convert to uint16_t and update the valid_map

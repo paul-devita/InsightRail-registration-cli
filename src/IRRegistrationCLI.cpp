@@ -82,7 +82,7 @@ static void runCommand(const Command& command);
 
 static void printHelp(std::ostream& out = std::cout);
 static void printSettings(const RegistrationSettings& settings_, std::ostream& out = std::cout);
-static RegistrationLJS8Result registerSingle(std::string source, std::string reference, const std::optional<std::string>& luminance);
+static RegistrationLJS8HeightResult registerSingle(std::string source, std::string reference, const std::optional<std::string>& luminance);
 static void testSingle(const std::string& reference);
 
 static IRTools::ImageProcessing::RegistrationSettings settings = LJS8DefaultSettings;
@@ -458,19 +458,19 @@ void printSettings(const RegistrationSettings& settings_, std::ostream& out) {
     out << text.str();
 }
 
-static RegistrationLJS8Result registerSingle(std::string source, std::string reference, const std::optional<std::string>& luminance) {
-    LJS8Input input = {
-        .source = std::move(source),
-        .reference = std::move(reference),
-        .luminance = luminance == std::nullopt
-            ? ""
-            : luminance.value(),
-        .luminance_valid = luminance != std::nullopt
+static RegistrationLJS8HeightResult registerSingle(const std::string& source, const std::string& reference, const std::optional<std::string>& luminance) {
+    const RegistrationLJS8HeightSettings device_settings{
+        .x_raw_pixel_spacing = 50.0,
+        .y_raw_pixel_spacing = 50.0,
+        .lx_skip = 1,
+        .ly_skip = 1,
+        .ux_skip = 1,
+        .uy_skip = 1,
+        .height_zero = 32678,
+        .height_scale = 2.4
     };
 
-    return registerSingleCloud(input, settings);
-
-    // todo: ask brennan how he wants the heights represented since at this point they are decimal values
+    return registerImage<RegistrationType::LJS8_HEIGHT>(source, reference, device_settings, settings);
 }
 
 static bool checkBitmapIndex(const size_t i, const uint8_t* const bitmap) {

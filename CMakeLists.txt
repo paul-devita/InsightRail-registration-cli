@@ -142,7 +142,8 @@ add_executable(registration_cli ${SOURCES} ${HEADERS}
         include/IRRegistrationImplementation.h
         include/IRRegistrationExceptions.h
         include/IRRegistrationImpl.h
-        include/IRRegistrationImpl.h)
+        include/IRRegistrationImpl.h
+        src/IRRegistrationLJS8Luminance.cpp)
 target_include_directories(registration_cli PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
 
 option(ENABLE_DEBUG_LOG "Enable debug logging" ON)

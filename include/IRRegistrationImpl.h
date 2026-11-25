@@ -27,13 +27,12 @@ namespace IRTools::ImageProcessing::detail {
         double y_pixel_spacing;
     };
 
+    struct RegistrationLjs8PointCloud {
+        PointCloud cloud;
+        uint32_t width;
+        uint32_t height;
+    };
 
-    RegistrationResult registerSingleCloud(
-        PointCloud& source_pc,
-        PointCloud& reference_pc,
-        const RegistrationGridSpec& grid_spec,
-        RegistrationSettings& settings
-    );
 
     RegistrationLJS8HeightResult registerLJS8Height(
         const std::string& source_path,
@@ -49,7 +48,15 @@ namespace IRTools::ImageProcessing::detail {
         const RegistrationSettings& settings
     );
 
-    inline void detail::verifyNegZeroFiniteNan(const double val, const std::string& name) {
+
+    RegistrationResult registerSingleCloud(
+        PointCloud& source_pc,
+        PointCloud& reference_pc,
+        const RegistrationGridSpec& grid_spec,
+        RegistrationSettings& settings
+    );
+
+    inline void verifyNegZeroFiniteNan(const double val, const std::string& name) {
         if (val < 0.0)
             throw RegistrationSettingsError("invalid value: invalid negative " + name);
         if (Eigen::internal::isApprox(val, 0.0))
