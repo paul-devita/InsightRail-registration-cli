@@ -1,7 +1,7 @@
 // Copyright (c) 2026 INSIGHT RAIL LLC. All rights reserved.
 #pragma once
 
-#include <IRImageProcessing.h>
+#include <IRRegistration.h>
 
 using namespace IRTools::ImageProcessing;
 

@@ -136,7 +136,13 @@ find_package(Eigen3 CONFIG REQUIRED)
 file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp")
 file(GLOB_RECURSE HEADERS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/include/*.h")
 
-add_executable(registration_cli ${SOURCES} ${HEADERS})
+add_executable(registration_cli ${SOURCES} ${HEADERS}
+        src/IRRegistrationLJS8Height.cpp
+        include/IRRegistrationTypes.h
+        include/IRRegistrationImplementation.h
+        include/IRRegistrationExceptions.h
+        include/IRRegistrationImpl.h
+        include/IRRegistrationImpl.h)
 target_include_directories(registration_cli PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
 
 option(ENABLE_DEBUG_LOG "Enable debug logging" ON)

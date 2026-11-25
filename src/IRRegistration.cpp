@@ -1,4 +1,4 @@
-#include <IRImageProcessing.h>
+#include <IRRegistration.h>
 #include <TiffOperations.h>
 
 #include <eigen3/Eigen/Core>
@@ -15,14 +15,13 @@
 using namespace IRTools::ImageProcessing;
 
 // types to improve readability and reduce verboseness
-typedef geo::PointCloud PointCloud;
 typedef std::shared_ptr<geo::PointCloud> PointCloudSP;
 typedef Eigen::Matrix4d Mat4d;
 typedef geo::KDTreeSearchParamHybrid KDSearchParam;
 
 namespace {
     struct RegistrationLjs8PointCloud {
-        PointCloud cloud;
+        detail::PointCloud cloud;
         uint32_t width;
         uint32_t height;
     };
@@ -32,19 +31,6 @@ namespace {
         std::vector<PointCloudSP> reference_levels;
     };
 
-    struct RegistrationGridSpec {
-        uint32_t height;
-        uint32_t width;
-        double x_pixel_spacing;
-        double y_pixel_spacing;
-    };
-
-    struct RegistrationRegridResult {
-        std::unique_ptr<double[]> data;
-        AtomicBitmap valid_map;
-        uint32_t height{};
-        uint32_t width{};
-    };
 }
 
 /**
@@ -56,22 +42,6 @@ namespace {
  * which includes but is not limited to non-finite/NaN values, values outside a given range, missing values.
  * */
 static void verifyRegistrationSettings(const RegistrationSettings& settings);
-
-/**
- * @brief Converts the data received from an LJS8 Laser to an Open3D point cloud of Eigen::Vector3d
- *
- * @param[in] fp String filepath pointing to the input tiff file.
- * @param[in] settings Settings utilized to select device type. Device settings are used to verify that the correct device input is being accessed.
- *
- * @exception RegistrationLJS8DataError Thrown when the input tiff cannot be read, when tiff dimensions are invalid, or when
- * the function fails to construct/allocate the resulting point cloud.
- *
- * @return A RegistrationLjs8PointCloud structure containing:
- * - 'cloud': Open3D point cloud populated with 3D point vectors
- * - 'width': Width of the grid, in pixels. Guaranteed to be non-zero.
- * - 'height': Height of the grid, in pixels. Guaranteed to be non-zero.
- */
-[[nodiscard]] static RegistrationLjs8PointCloud ljs8DataToPointCloud(const std::string& fp, const RegistrationLJS8DeviceSettings& settings);
 
 /**
  * @brief Builds downsampled source and reference point clouds for each voxel level.
@@ -101,7 +71,7 @@ static void verifyRegistrationSettings(const RegistrationSettings& settings);
  * the second thread can also call @c std::terminate because the first thread
  * remains joinable during stack unwinding.
  */
-[[nodiscard]] static RegistrationVoxelLevels generateVoxelLevels(const std::vector<RegistrationLevelSettings>& levels, const PointCloud& source_pc, const PointCloud& reference_pc, const RegistrationSettings& settings);
+[[nodiscard]] static RegistrationVoxelLevels generateVoxelLevels(const std::vector<RegistrationLevelSettings>& levels, const detail::PointCloud& source_pc, const detail::PointCloud& reference_pc, const RegistrationSettings& settings);
 
 /**
  * @brief Utilizes Iterative Closest Point (ICP) to align two point clouds. Iterates from smaller, more downsampled point
@@ -182,81 +152,18 @@ static void checkIcpTransform(const Mat4d& transform, const PointCloudSP& source
  */
 [[nodiscard]] static double pointCloudMedian(open3d::geometry::PointCloud& pc);
 
-[[nodiscard]] static RegistrationRegridResult regridData(PointCloud& source, const Mat4d& transform, const RegistrationGridSpec& grid_spec);
+[[nodiscard]] static detail::RegistrationResult regridData(detail::PointCloud& source, const Mat4d& transform, const detail::RegistrationGridSpec& grid_spec);
 
 // todo: register off of either height or luminance, when registering one, the other is optionally available as well to register using the generated transform
 // todo: accept save path for register folder function
 
-RegistrationResult IRTools::ImageProcessing::registerSingleCloud(const RegistrationInput& input, RegistrationSettings& settings) {
+detail::RegistrationResult registerSingleCloud(detail::PointCloud &source_pc, const detail::PointCloud &reference_pc, const detail::RegistrationGridSpec &grid_spec, const
+                                               RegistrationSettings &settings) {
     // first verify settings
     verifyRegistrationSettings(settings);
 
-    // get device type, designate the source and reference point clouds, and designate grid specifications
-    const RegistrationDeviceType dt = settings.device_type;
-    PointCloud source_pc, reference_pc;
-    RegistrationGridSpec grid_spec{};
-
-    // assemble point clouds based on the type of the data
-    switch (dt) {
-        case DT_LJS8_LASER: {
-            // get the laser-specific settings from RegistrationSettings
-            const RegistrationLJS8DeviceSettings& ljs8_settings = std::get<RegistrationLJS8DeviceSettings>(settings.device_settings);
-
-            // verify and retrieve the ljs8 input
-            if (!std::holds_alternative<LJS8Input>(input))
-                throw RegistrationLJS8DataError("invalid input type for LJS8 data input");
-            const auto& ljs8_input = std::get<LJS8Input>(input);
-
-            // save each point cloud
-            const auto [source_cloud, source_width, source_height] = ljs8DataToPointCloud(ljs8_input.source, ljs8_settings);
-            const auto [reference_cloud, reference_width, reference_height] = ljs8DataToPointCloud(ljs8_input.reference, ljs8_settings);
-
-            // ensure that they have the same dimensions
-            if (source_width != reference_width || source_height != reference_height) {
-                throw RegistrationInputError("source and reference grids have different dimensions");
-            }
-
-            // populate the grid specification, each is verified to be non-zero
-            grid_spec.width = reference_width;
-            grid_spec.height = reference_height;
-            // conversion from uint8_t to double will never produce NaN, pixel spacings are verified before to not be NaN, so values only need to be checked for non-finite values
-            grid_spec.x_pixel_spacing = static_cast<double>(ljs8_settings.lx_skip) * static_cast<double>(ljs8_settings.ux_skip) * ljs8_settings.x_raw_pixel_spacing;
-            grid_spec.y_pixel_spacing = static_cast<double>(ljs8_settings.ly_skip) * static_cast<double>(ljs8_settings.uy_skip) * ljs8_settings.y_raw_pixel_spacing;
-
-            // ensure that the pixel spacing is valid
-            if (grid_spec.x_pixel_spacing < 0 || grid_spec.y_pixel_spacing < 0) {
-                throw RegistrationInputError("invalid negative pixel spacing");
-            }
-            if (Eigen::internal::isApprox(grid_spec.x_pixel_spacing, 0.0) || Eigen::internal::isApprox(grid_spec.y_pixel_spacing, 0.0)) {
-                throw RegistrationInputError("invalid zero pixel spacing");
-            }
-
-            // update the settings pixel spacing to match
-            settings.x_pixel_size = grid_spec.x_pixel_spacing;
-            settings.y_pixel_size = grid_spec.y_pixel_spacing;
-
-            // ensure there is a minimum number of points in either cloud
-            if (source_pc.points_.size() < settings.min_point_count || reference_pc.points_.size() < settings.min_point_count) {
-                throw RegistrationInputError("point cloud size does not meet minimum count");
-            }
-
-            // set the source and reference point clouds
-            source_pc = source_cloud;
-            reference_pc = reference_cloud;
-
-            break;
-        }
-        default:
-            throw RegistrationInputError("invalid device type");
-    }
-
-    // must provide voxel levels
-    if (settings.levels.empty()) {
-        throw RegistrationInputError("invalid voxel levels (levels list is empty)");
-    }
-
     // generate the downsampled levels
-    const RegistrationVoxelLevels levels = generateVoxelLevels(settings.levels, source_pc, reference_pc, settings);
+    const auto [source_levels, reference_levels] = generateVoxelLevels(settings.levels, source_pc, reference_pc, settings);
 
     // generate transformation matrix
     Mat4d transform;
@@ -265,7 +172,7 @@ RegistrationResult IRTools::ImageProcessing::registerSingleCloud(const Registrat
         case RGM_OFF: // no RANSAC, exceptions just ripple up to the caller
             DEBUG_LOG("REG: running ICP with global mode: OFF");
             try {
-                transform = refineTransformICP(Eigen::Matrix4d::Identity(), levels.source_levels, levels.reference_levels, settings);
+                transform = refineTransformICP(Eigen::Matrix4d::Identity(), source_levels, reference_levels, settings);
             }
             catch (std::exception& e) {
                 // report the error
@@ -278,18 +185,18 @@ RegistrationResult IRTools::ImageProcessing::registerSingleCloud(const Registrat
         case RGM_ALWAYS: // RANSAC before ICP, exceptions just ripple up to the caller
             // perform RANSAC registration
             DEBUG_LOG("REG: running RANSAC with global mode: ALWAYS");
-            transform = globalTransformRANSAC(levels.source_levels.at(0), levels.reference_levels.at(0), settings);
+            transform = globalTransformRANSAC(source_levels.at(0), reference_levels.at(0), settings);
 
             // use RANSAC registration as starting point for ICP
             DEBUG_LOG("REG: running ICP with global mode: ALWAYS");
-            transform = refineTransformICP(transform, levels.source_levels, levels.reference_levels, settings);
+            transform = refineTransformICP(transform, source_levels, reference_levels, settings);
 
             break;
         case RGM_ON_FAILURE: // RANSAC only when ICP fails
             // try to perform ICP registration
             try {
                 DEBUG_LOG("REG: running ICP with global mode: ON FAILURE");
-                transform = refineTransformICP(Eigen::Matrix4d::Identity(), levels.source_levels, levels.reference_levels, settings);
+                transform = refineTransformICP(Eigen::Matrix4d::Identity(), source_levels, reference_levels, settings);
             }
             catch (std::exception& e) {
                 // report the errors
@@ -297,10 +204,10 @@ RegistrationResult IRTools::ImageProcessing::registerSingleCloud(const Registrat
                 std::cout << "ICP failed: retrying with initial RANSAC transformation . . ." << std::endl;
 
                 // perform RANSAC registration
-                transform = globalTransformRANSAC(levels.source_levels.at(0), levels.reference_levels.at(0), settings);
+                transform = globalTransformRANSAC(source_levels.at(0), reference_levels.at(0), settings);
 
                 // use RANSAC registration as starting point for ICP
-                transform = refineTransformICP(transform, levels.source_levels, levels.reference_levels, settings);
+                transform = refineTransformICP(transform, source_levels, reference_levels, settings);
             }
 
             break;
@@ -310,84 +217,11 @@ RegistrationResult IRTools::ImageProcessing::registerSingleCloud(const Registrat
 
     // regrid the data
     DEBUG_LOG("REG: starting regrid");
-    const RegistrationRegridResult regrid_result = regridData(source_pc, transform, grid_spec);
-
-    // return the correct result type depending on the device type
-    switch (dt) {
-        case DT_LJS8_LASER: {
-            RegistrationLJS8Result result;
-
-            // copy values to result structure
-            result.height = regrid_result.height;
-            result.valid_map = regrid_result.valid_map;
-            result.width = regrid_result.width;
-            result.height = regrid_result.height;
-
-            // safe, checked at the beginning of the function
-            const auto& ljs8_input = std::get<LJS8Input>(input);
-
-            if (ljs8_input.luminance_valid) {
-
-            }
-
-            return result;
-        }
-        // should be unreachable
-        default:
-            throw RegistrationInputError("invalid device type for output");
-    }
+    return regridData(source_pc, transform, grid_spec);
 }
-
-#define IRTOOLS_IP_VERIFY_FINITE(v, e) do { if (!std::isfinite(v)) throw e("invalid value: "#v" is non-finite"); } while(false)
-#define IRTOOLS_IP_VERIFY_NAN(v, e) do { if (std::isnan(v)) throw e("invalid value: "#v" is nan"); } while(false)
 
 static void verifyRegistrationSettings(const RegistrationSettings& settings) {
     const auto& s = settings;
-
-    const auto verifyNegZeroFiniteNan = [](const double val, const std::string& name) -> void {
-        if (val < 0.0)
-            throw RegistrationSettingsError("invalid value: invalid negative " + name);
-        if (Eigen::internal::isApprox(val, 0.0))
-            throw RegistrationSettingsError("invalid value: invalid zero " + name);
-        if (!std::isfinite(val))
-            throw RegistrationSettingsError("invalid value: " + name + " is non-finite");
-        if (std::isnan(val))
-            throw RegistrationSettingsError("invalid value: " + name + " is nan");
-    };
-
-    // verify device settings
-    switch (s.device_type) {
-        case DT_LJS8_LASER: {
-            // verify device_settings type
-            if (!std::holds_alternative<RegistrationLJS8DeviceSettings>(s.device_settings))
-                throw RegistrationSettingsError("LJS8 SETTINGS ERROR: invalid settings type for DT_LJS8_LASER");
-
-            // get reference to the device_settings
-            const auto& ds = std::get<RegistrationLJS8DeviceSettings>(s.device_settings);
-
-            // verify pixel_spacing
-            verifyNegZeroFiniteNan(ds.x_raw_pixel_spacing, "x_raw_pixel_spacing");
-            verifyNegZeroFiniteNan(ds.y_raw_pixel_spacing, "y_raw_pixel_spacing");
-
-            // verify skipping
-            if (ds.lx_skip == 0 || ds.ly_skip == 0 || ds.ux_skip == 0 || ds.uy_skip == 0)
-                throw RegistrationSettingsError("LJS8 SETTINGS ERROR: invalid skipping");
-
-            // verify height_zero
-            IRTOOLS_IP_VERIFY_FINITE(ds.height_zero, RegistrationSettingsError);
-            IRTOOLS_IP_VERIFY_NAN(ds.height_zero, RegistrationSettingsError);
-
-            // verify height_scale
-            if (Eigen::internal::isApprox(ds.height_scale, 0.0))
-                throw RegistrationSettingsError("LJS8 SETTINGS ERROR: invalid height scale");
-            IRTOOLS_IP_VERIFY_FINITE(ds.height_scale, RegistrationSettingsError);
-            IRTOOLS_IP_VERIFY_NAN(ds.height_scale, RegistrationSettingsError);
-
-            break;
-        }
-        default:
-            throw RegistrationSettingsError("invalid device type");
-    }
 
     // verify levels
     if (s.levels.empty())
@@ -396,10 +230,10 @@ static void verifyRegistrationSettings(const RegistrationSettings& settings) {
         const auto&[voxel_size, correspondence_distance, max_iterations] = s.levels.at(i);
 
         // verify voxel_size
-        verifyNegZeroFiniteNan(voxel_size, "voxel_size for level " + std::to_string(i));
+        detail::verifyNegZeroFiniteNan(voxel_size, "voxel_size for level " + std::to_string(i));
 
         // verify correspondence_distance
-        verifyNegZeroFiniteNan(correspondence_distance, "correspondence_distance for level " + std::to_string(i));
+        detail::verifyNegZeroFiniteNan(correspondence_distance, "correspondence_distance for level " + std::to_string(i));
 
         // verify max_iterations
         if (max_iterations == 0)
@@ -419,14 +253,14 @@ static void verifyRegistrationSettings(const RegistrationSettings& settings) {
     IRTOOLS_IP_VERIFY_NAN(s.relative_rmse, RegistrationSettingsError);
 
     // verify normal_radius_factor
-    verifyNegZeroFiniteNan(s.normal_radius_factor, "normal_radius_factor");
+    detail::verifyNegZeroFiniteNan(s.normal_radius_factor, "normal_radius_factor");
 
     // verify robust_scale if it exists
     if (s.robust_scale != std::nullopt)
-        verifyNegZeroFiniteNan(s.robust_scale.value(), "robust_scale");
+        detail::verifyNegZeroFiniteNan(s.robust_scale.value(), "robust_scale");
 
     // verify global_voxel_size
-    verifyNegZeroFiniteNan(s.global_voxel_size, "global_voxel_size");
+    detail::verifyNegZeroFiniteNan(s.global_voxel_size, "global_voxel_size");
 
     // verify ransac_confidence
     if (s.ransac_confidence <= 0.0 || s.ransac_confidence > 1.0)
@@ -441,13 +275,13 @@ static void verifyRegistrationSettings(const RegistrationSettings& settings) {
     IRTOOLS_IP_VERIFY_NAN(s.min_fitness, RegistrationSettingsError);
 
     // verify max_plane_rmse
-    verifyNegZeroFiniteNan(s.max_plane_rmse, "max_plane_rmse");
+    detail::verifyNegZeroFiniteNan(s.max_plane_rmse, "max_plane_rmse");
 
     // verify max_center_shift
-    verifyNegZeroFiniteNan(s.max_center_shift, "max_center_shift");
+    detail::verifyNegZeroFiniteNan(s.max_center_shift, "max_center_shift");
 
     // verify max_rotation_deg
-    verifyNegZeroFiniteNan(s.max_rotation_deg, "max_rotation_deg");
+    detail::verifyNegZeroFiniteNan(s.max_rotation_deg, "max_rotation_deg");
 
     // verify min_constraint_ratio
     if (s.min_constraint_ratio <= 0.0 || s.min_constraint_ratio >= 1.0)
@@ -464,71 +298,7 @@ static void verifyRegistrationSettings(const RegistrationSettings& settings) {
         throw RegistrationSettingsError("invalid interpolation mode");
 }
 
-static RegistrationLjs8PointCloud ljs8DataToPointCloud(const std::string& fp, const RegistrationLJS8DeviceSettings& settings)
-{
-    RegistrationLjs8PointCloud result{};
-
-    // get the raw tiff data
-    std::unique_ptr<uint16_t[]> data;
-    uint32_t width, height;
-    try {
-        IRTools::tiff::loadTiff16Bit(fp, data, width, height);
-    }
-    catch (const std::exception& e) {
-        throw RegistrationLJS8DataError("error reading tiff data: " + std::string(e.what()));
-    }
-
-    // populate the height and width fields
-    result.width = width;
-    result.height = height;
-    if (width == 0 || height == 0)
-        throw RegistrationLJS8DataError("invalid tiff image dimensions");
-
-    // allocate space for each point in the cloud
-    PointCloud& pc = result.cloud;
-    try {
-        pc.points_.resize(width * height);
-    }
-    catch (const std::exception& e) {
-        throw RegistrationLJS8DataError("error allocating point cloud data: " + std::string(e.what()));
-    }
-
-    // for each datapoint, convert to a mm height value and add it to the point cloud
-    for (uint32_t c = 0; c < height; c++) {
-        for (uint32_t r = 0; r < width; r++) {
-            // get index
-            const size_t i =  c * width + r;
-
-            // get the floating-point value of the height in mm
-            const uint16_t raw_data = data[i];
-
-            if (raw_data != 0) {
-                const double X_PIXEL_SPACING_MM = settings.x_raw_pixel_spacing; // pixel spacing in um
-                const double Y_PIXEL_SPACING_MM = settings.y_raw_pixel_spacing; // pixel spacing in um
-
-                const double x_spacing = X_PIXEL_SPACING_MM * settings.lx_skip * settings.ux_skip; // unit length of image pixels along x-axis
-                const double y_spacing = Y_PIXEL_SPACING_MM * settings.ly_skip * settings.uy_skip; // unit length of image pixels along y-axis
-
-                const double x = r * x_spacing; // get um value for x coordinate, accounting for laser and user skipping
-                const double y = c * y_spacing; // get um value for y coordinate, accounting for laser and user skipping
-                const double z = (static_cast<double>(raw_data) - settings.height_zero) * settings.height_scale; // get um height from raw laser values
-
-                // assemble then into a Vector3d
-                const Eigen::Vector3d p = { x, y, z };
-
-                // insert it into the list of points
-                pc.points_.at(i) = p;
-            }
-        }
-    }
-
-    result.cloud = pc;
-
-    // return the point cloud
-    return result;
-}
-
-static RegistrationVoxelLevels generateVoxelLevels(const std::vector<RegistrationLevelSettings>& levels, const PointCloud& source_pc, const PointCloud& reference_pc, const RegistrationSettings& settings) {
+static RegistrationVoxelLevels generateVoxelLevels(const std::vector<RegistrationLevelSettings>& levels, const detail::PointCloud& source_pc, const detail::PointCloud& reference_pc, const RegistrationSettings& settings) {
     // must be a vector of shared_ptr, prevents unnecessary copying of point cloud data
     RegistrationVoxelLevels result;
 
@@ -545,7 +315,7 @@ static RegistrationVoxelLevels generateVoxelLevels(const std::vector<Registratio
     }
 
     // function for a thread to execute, updates the ith element in either levels list
-    const auto processLevel = [](std::vector<PointCloudSP>& dest, const size_t i, const float voxel, const float radius_factor, const PointCloud& original_cloud,
+    const auto processLevel = [](std::vector<PointCloudSP>& dest, const size_t i, const float voxel, const float radius_factor, const detail::PointCloud& original_cloud,
         const uint32_t neighbors, const bool is_ref) -> void {
         DEBUG_LOG("REG: estimating normals for " << (is_ref ? "reference" : "source") << " level " << i << " at voxel scale " << voxel);
 
@@ -1079,7 +849,7 @@ static double pointCloudMedian(open3d::geometry::PointCloud& pc) {
 }
 
 template <typename T>
-static T bilinearInterpolation(const T* const source, const bool* const valid_map, const Eigen::Vector2d& uv, const RegistrationGridSpec& grid_spec, const T fill) {
+static T bilinearInterpolation(const T* const source, const bool* const valid_map, const Eigen::Vector2d& uv, const detail::RegistrationGridSpec& grid_spec, const T fill) {
     const double& x = uv.x();
     const double& y = uv.y();
 
@@ -1127,14 +897,14 @@ static T bilinearInterpolation(const T* const source, const bool* const valid_ma
     return z_interpolated;
 }
 
-static RegistrationRegridResult regridData(PointCloud& source, const Mat4d& transform, const RegistrationGridSpec& grid_spec) {
+static detail::RegistrationResult regridData(detail::PointCloud& source, const Mat4d& transform, const detail::RegistrationGridSpec& grid_spec) {
     // image dimensions and overall buffer size
     const uint32_t width = grid_spec.width;
     const uint32_t height = grid_spec.height;
     const uint32_t size = width * height;
 
     // result structure packaging dimensions, buffers, and flags
-    RegistrationRegridResult result{};
+    detail::RegistrationResult result{};
 
     // populate result structure
     result.height = height;

@@ -1,5 +1,5 @@
 
-#include <IRImageProcessing.h>
+#include <IRRegistration.h>
 #include <IRImageProcessingDefaults.h>
 
 #include <iostream>
