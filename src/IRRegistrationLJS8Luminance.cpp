@@ -250,6 +250,13 @@ static bool isUnsignedLuminanceTiff(const std::filesystem::path& path) {
  * @param[in] settings Registration settings forwarded for every source image.
  * @param[in] output_folder Destination directory. An empty string selects a sibling
  *            of the input directory named REGISTERED_<input directory name>.
+ * @param[in] height_folder Source directory for corresponding height images. Height tiff
+ *            images are fetched from this directory and transformed alongside each luminance
+ *            image. Pass the empty string to disable auxiliary height transformation.
+ * @param[in] height_output_folder Output directory for the auxiliary transformed height data.
+ *            set to the empty string from a default directory REGISTERED_HEIGHTS_<input directory name>.
+ *            Cannot be the same directory as the input directory. Directory is only created and written
+ *            to when the height_folder is valid (i.e. non-empty).
  *
  * @details Takes a sorted snapshot of regular .tif and .tiff files (case-insensitive).
  *          TIFFs with other sample layouts are skipped. A matching reference in

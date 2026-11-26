@@ -263,6 +263,13 @@ static bool isUnsignedHeightTiff(const std::filesystem::path& path) {
  * @param[in] settings Registration settings forwarded for every source image.
  * @param[in] output_folder Destination directory. An empty string selects a sibling
  *            of the input directory named REGISTERED_<input directory name>.
+ * @param[in] luminance_folder Source directory for corresponding luminance images. luminance tiff
+ *            images are fetched from this directory and transformed alongside each height
+ *            image. Pass the empty string to disable auxiliary luminance transformation.
+ * @param[in] luminance_output_folder Output directory for the auxiliary transformed luminance data.
+ *            set to the empty string from a default directory REGISTERED_LUMINANCE_<input directory name>.
+ *            Cannot be the same directory as the input directory. Directory is only created and written
+ *            to when the height_folder is valid (i.e. non-empty).
  *
  * @details Takes a sorted snapshot of regular .tif and .tiff files (case-insensitive).
  *          TIFFs with other sample layouts are skipped. A matching reference in
@@ -330,7 +337,7 @@ void detail::registerLJS8HeightFolder(
 
         // get the height output path or set it to a default name if missing
         luminance_folder_path = luminance_output_folder.empty()
-            ? input.parent_path() / ("REGISTERED_HEIGHTS_" + input.filename().string())
+            ? input.parent_path() / ("REGISTERED_LUMINANCE_" + input.filename().string())
             : fs::path(luminance_output_folder);
 
         // create the height output directory and ensure it is different from the input directory
