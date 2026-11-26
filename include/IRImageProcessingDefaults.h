@@ -2,10 +2,12 @@
 #pragma once
 
 #include <IRRegistration.h>
+#include <IRRegistrationTypes.h>
 
 using namespace IRTools::ImageProcessing;
 
 const RegistrationSettings LJS8DefaultSettings = {
+    /*
     .device_type = DT_LJS8_LASER,
 
     .device_settings = RegistrationLJS8DeviceSettings{
@@ -19,6 +21,7 @@ const RegistrationSettings LJS8DefaultSettings = {
         .height_scale = 2.4,
         .invalid_values = { 0 }
     },
+    */
 
     .x_pixel_size = 50,
     .y_pixel_size = 50,

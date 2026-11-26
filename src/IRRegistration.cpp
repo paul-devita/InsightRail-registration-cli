@@ -1,4 +1,5 @@
 #include <IRRegistration.h>
+#include <IRRegistrationImpl.h>
 #include <TiffOperations.h>
 
 #include <eigen3/Eigen/Core>
@@ -152,13 +153,18 @@ static void checkIcpTransform(const Mat4d& transform, const PointCloudSP& source
  */
 [[nodiscard]] static double pointCloudMedian(open3d::geometry::PointCloud& pc);
 
-[[nodiscard]] static detail::RegistrationResult regridData(detail::PointCloud& source, const Mat4d& transform, const detail::RegistrationGridSpec& grid_spec);
+[[nodiscard]] static detail::RegistrationResult regridData(detail::PointCloud& source, const Mat4d& transform, const detail::RegistrationGridSpec& grid_spec, bool save_regrid_coords);
 
 // todo: register off of either height or luminance, when registering one, the other is optionally available as well to register using the generated transform
 // todo: accept save path for register folder function
 
-detail::RegistrationResult registerSingleCloud(detail::PointCloud &source_pc, const detail::PointCloud &reference_pc, const detail::RegistrationGridSpec &grid_spec, const
-                                               RegistrationSettings &settings) {
+detail::RegistrationResult detail::registerSingleCloud(
+    PointCloud &source_pc,
+    const PointCloud &reference_pc,
+    const RegistrationGridSpec &grid_spec,
+    const RegistrationSettings &settings,
+    const bool save_regrid_coords
+) {
     // first verify settings
     verifyRegistrationSettings(settings);
 
@@ -217,7 +223,7 @@ detail::RegistrationResult registerSingleCloud(detail::PointCloud &source_pc, co
 
     // regrid the data
     DEBUG_LOG("REG: starting regrid");
-    return regridData(source_pc, transform, grid_spec);
+    return regridData(source_pc, transform, grid_spec, save_regrid_coords);
 }
 
 static void verifyRegistrationSettings(const RegistrationSettings& settings) {
@@ -848,56 +854,7 @@ static double pointCloudMedian(open3d::geometry::PointCloud& pc) {
     return std::midpoint(lower, upper); // Avoid overflow in lower + upper.
 }
 
-template <typename T>
-static T bilinearInterpolation(const T* const source, const bool* const valid_map, const Eigen::Vector2d& uv, const detail::RegistrationGridSpec& grid_spec, const T fill) {
-    const double& x = uv.x();
-    const double& y = uv.y();
-
-    // reject outside of image boundary
-    if (x < 0 || x >= grid_spec.width || y < 0 || y >= grid_spec.height) {
-        return fill;
-    }
-
-    const double alpha = x - std::floor(x);
-    const double beta = y - std::floor(y);
-
-    // calculate the bilinear weights
-    const double w00 = (1.0 - alpha) * (1.0 - beta);
-    const double w01 = alpha * (1.0 - beta);
-    const double w10 = (1.0 - alpha) * beta;
-    const double w11 = alpha * beta;
-
-    const auto xlo = static_cast<size_t>(std::floor(x));
-    const size_t xhi = (std::min)(xlo + 1, static_cast<size_t>(grid_spec.width - 1));
-    const auto ylo = static_cast<size_t>(std::floor(y));
-    const size_t yhi = (std::min)(ylo + 1, static_cast<size_t>(grid_spec.height - 1));
-
-    // get indices
-    const size_t i00 = ylo * grid_spec.width + xlo;
-    const size_t i01 = ylo * grid_spec.width + xhi;
-    const size_t i10 = yhi * grid_spec.width + xlo;
-    const size_t i11 = yhi * grid_spec.width + xhi;
-
-    // get valid values
-    const bool v00 = valid_map[i00];
-    const bool v01 = valid_map[i01];
-    const bool v10 = valid_map[i10];
-    const bool v11 = valid_map[i11];
-
-    // get z values
-    const T z00 = v00 ? source[i00] : fill;
-    const T z01 = v01 ? source[i01] : fill;
-    const T z10 = v10 ? source[i10] : fill;
-    const T z11 = v11 ? source[i11] : fill;
-
-    // calculate interpolated z value
-    const T z_interpolated = static_cast<T>(w00 * z00 + w01 * z01 + w10 * z10 + w11 * z11);
-
-    // return interpolated z value
-    return z_interpolated;
-}
-
-static detail::RegistrationResult regridData(detail::PointCloud& source, const Mat4d& transform, const detail::RegistrationGridSpec& grid_spec) {
+static detail::RegistrationResult regridData(detail::PointCloud& source, const Mat4d& transform, const detail::RegistrationGridSpec& grid_spec, const bool save_regrid_coords) {
     // image dimensions and overall buffer size
     const uint32_t width = grid_spec.width;
     const uint32_t height = grid_spec.height;
@@ -913,6 +870,11 @@ static detail::RegistrationResult regridData(detail::PointCloud& source, const M
     try {
         result.data = std::make_unique<double[]>(size);
         result.valid_map = AtomicBitmap(size);
+
+        // allocate buffer for regrid coordinates only if save_regrid_coords is set
+        result.regrid_coords = save_regrid_coords
+            ? std::make_optional(std::make_unique<detail::RegistrationRegridCoordinate[]>(size))
+            : std::nullopt;
     }
     catch (const std::exception& e) {
         throw RegistrationRegridError("REGRID: failed to allocate result data: " + std::string(e.what()));
@@ -920,10 +882,10 @@ static detail::RegistrationResult regridData(detail::PointCloud& source, const M
 
     // create source grid and bitmap
     std::unique_ptr<double[]> source_grid;
-    std::unique_ptr<bool[]> source_bitmap;
+    AtomicBitmap source_bitmap;
     try {
         source_grid = std::make_unique<double[]>(size);
-        source_bitmap = std::make_unique<bool[]>(size);
+        source_bitmap = AtomicBitmap(size);
     }
     catch (const std::exception& e) {
         throw RegistrationRegridError("REGRID: failed to allocate result data: " + std::string(e.what()));
@@ -1007,7 +969,7 @@ static detail::RegistrationResult regridData(detail::PointCloud& source, const M
                     uv_physical.y() / dy
                 };
 
-                const auto z_next = bilinearInterpolation<double>(source_grid.get(), source_bitmap.get(), uv, grid_spec, median_z);
+                const auto z_next = bilinearInterpolation<double>(source_grid.get(), uv, grid_spec, median_z, &source_bitmap);
 
                 const double z_delta = z_next - z_estimate;
                 const double movement = (std::max)(
@@ -1086,7 +1048,7 @@ static detail::RegistrationResult regridData(detail::PointCloud& source, const M
 
                 // final point is valid only if it is inside, supported, and has converged
                 if (converged && supported) {
-                    const auto z_sampled = bilinearInterpolation<double>(source_grid.get(), source_bitmap.get(), uv, grid_spec, median_z);
+                    const auto z_sampled = bilinearInterpolation<double>(source_grid.get(), uv, grid_spec, median_z, &source_bitmap);
 
                     const double z_out =
                         rotation(2, 0) * uv_physical.x() +
@@ -1101,6 +1063,14 @@ static detail::RegistrationResult regridData(detail::PointCloud& source, const M
 
                     // set the bit in the bitmap
                     result.valid_map[index] = true;
+
+                    // if we have to save the regridding coordinates, save them here
+                    if (save_regrid_coords) {
+                        result.regrid_coords.value()[index] = {
+                            .x = uv_physical.x(),
+                            .y = uv_physical.y()
+                        };
+                    }
                 }
             }
         }

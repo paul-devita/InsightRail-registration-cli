@@ -1,22 +1,26 @@
 
 #include <IRRegistration.h>
-
-
 #include <TiffOperations.h>
 
 #include <eigen3/Eigen/Core>
 
 #include <open3d/Open3D.h>
 
+#include <tiffio.h>
+
 #include <string>
+#include <algorithm>
+#include <filesystem>
+#include <memory>
+#include <stdexcept>
+#include <utility>
+#include <vector>
 
 using namespace IRTools::ImageProcessing;
 
 // types to improve readability and reduce verboseness
 typedef geo::PointCloud PointCloud;
-typedef std::shared_ptr<geo::PointCloud> PointCloudSP;
 typedef Eigen::Matrix4d Mat4d;
-typedef geo::KDTreeSearchParamHybrid KDSearchParam;
 
 static void verifyLjs8HeightSettings(const RegistrationLJS8HeightSettings& ds) {
     // verify pixel_spacing
@@ -116,7 +120,13 @@ static void verifyLjs8HeightSettings(const RegistrationLJS8HeightSettings& ds) {
     return result;
 }
 
-RegistrationLJS8HeightResult detail::registerLJS8Height(const std::string &source_path, const std::string &reference_path, const RegistrationLJS8HeightSettings &device_settings, const RegistrationSettings &settings) {
+RegistrationLJS8HeightResult detail::registerLJS8Height(
+    const std::string &source_path,
+    const std::string &reference_path,
+    const RegistrationLJS8HeightSettings &device_settings,
+    const RegistrationSettings &settings,
+    const std::string& luminance_path
+) {
     // verify the device settings
     verifyLjs8HeightSettings(device_settings);
 
@@ -156,7 +166,9 @@ RegistrationLJS8HeightResult detail::registerLJS8Height(const std::string &sourc
     }
 
     // perform registration using source and reference point clouds
-    const RegistrationResult registered = registerSingleCloud(source_cloud, reference_cloud, grid_spec, active_settings);
+    const bool save_regrid_coords = !luminance_path.empty();
+
+    const RegistrationResult registered = registerSingleCloud(source_cloud, reference_cloud, grid_spec, active_settings, save_regrid_coords);
 
     // overall size of the resulting buffers
     const size_t size = registered.width * registered.height;
@@ -166,7 +178,10 @@ RegistrationLJS8HeightResult detail::registerLJS8Height(const std::string &sourc
         .data = std::make_unique_for_overwrite<uint16_t[]>(size),
         .valid_map = registered.valid_map,
         .width = registered.width,
-        .height = registered.height
+        .height = registered.height,
+        .luminance_data = !luminance_path.empty()
+            ? std::make_optional(std::make_unique_for_overwrite<uint8_t[]>(size))
+            : std::nullopt
     };
 
     // for each registered pixel, convert to uint16_t and update the valid_map
@@ -183,6 +198,159 @@ RegistrationLJS8HeightResult detail::registerLJS8Height(const std::string &sourc
         }
     }
 
+    // if the luminance path is non-empty, open the file and use the transform to transform the data
+    if (!luminance_path.empty()) {
+        // ensure that the luminance data was set properly
+        if (registered.regrid_coords == std::nullopt) {
+            throw std::runtime_error("No regrid coordinates for non-empty luminance path");
+        }
+
+        // load the luminance data
+        uint32_t l_width, l_height;
+        std::unique_ptr<uint8_t[]> buffer;
+        const int success = tiff::loadTiff8Bit(luminance_path, buffer, l_width, l_height);
+
+        // ensure the tiff read succeeded
+        if (0 != success) {
+            throw RegistrationInputError("failed to load luminance");
+        }
+
+        // ensure the luminance dimensions match the height dimensions
+        if (l_width != result.width || l_height != result.height) {
+            throw RegistrationInputError("luminance width and/or height do not match");
+        }
+
+        // regrid the luminance data
+        detail::regridImage<uint8_t>(
+            buffer.get(),
+            result.luminance_data->get(),
+            grid_spec,
+            result.valid_map,
+            registered.regrid_coords.value().get(),
+            device_settings.invalid_value
+        );
+    }
+
     // return the result
     return result;
+}
+
+// Inspect the first image directory, which is the image passed to registration.
+// Defaulted reads also handle unsigned files that omit the SampleFormat tag.
+static bool isUnsignedHeightTiff(const std::filesystem::path& path) {
+    const std::unique_ptr<TIFF, decltype(&TIFFClose)> tif(
+        TIFFOpen(path.string().c_str(), "r"), &TIFFClose);
+    if (!tif) {
+        throw std::runtime_error("Cannot open TIFF: " + path.string());
+    }
+
+    std::uint16_t bits{}, samples{}, format{};
+    if (!TIFFGetFieldDefaulted(tif.get(), TIFFTAG_BITSPERSAMPLE, &bits) ||
+        !TIFFGetFieldDefaulted(tif.get(), TIFFTAG_SAMPLESPERPIXEL, &samples) ||
+        !TIFFGetFieldDefaulted(tif.get(), TIFFTAG_SAMPLEFORMAT, &format)) {
+        throw std::runtime_error("Cannot read TIFF sample layout: " + path.string());
+    }
+    return bits == 16 && samples == 1 && format == SAMPLEFORMAT_UINT;
+}
+
+/**
+ * @brief Registers each unsigned, single-channel 16-bit TIFF in a folder against
+ *        the supplied reference and saves each result under its original filename.
+ *
+ * @param[in] reference_path Path to the unsigned 16-bit reference TIFF.
+ * @param[in] folder_path Input directory. Only its immediate files are examined.
+ * @param[in] device_settings LJS8 calibration and the raw value for invalid pixels.
+ * @param[in] settings Registration settings forwarded for every source image.
+ * @param[in] output_path Destination directory. An empty string selects a sibling
+ *            of the input directory named REGISTERED_<input directory name>.
+ *
+ * @details Takes a sorted snapshot of regular .tif and .tiff files (case-insensitive).
+ *          TIFFs with other sample layouts are skipped. A matching reference in
+ *          the input folder is processed like any other source. Existing output
+ *          filenames are rejected. Earlier completed outputs survive a later error.
+ * @pre The caller has exclusive write access to the destination during the batch.
+ * @throws std::filesystem::filesystem_error If a filesystem operation fails.
+ * @throws std::runtime_error For an invalid input or destination, an unreadable
+ *         TIFF, an inconsistent registration result, or a TIFF writer error.
+ *         Exceptions from single-image registration propagate to the caller.
+ */
+void detail::registerLJS8HeightFolder(
+    const std::string& reference_path,
+    const std::string& folder_path,
+    const RegistrationLJS8HeightSettings& device_settings,
+    const RegistrationSettings& settings,
+    const std::string& output_path)
+{
+    namespace fs = std::filesystem;
+
+    if (!fs::is_directory(folder_path)) {
+        throw std::runtime_error("Invalid input directory: " + folder_path);
+    }
+    if (!fs::is_regular_file(reference_path) || !isUnsignedHeightTiff(reference_path)) {
+        throw std::runtime_error("Expected a single-channel unsigned 16-bit reference: " +
+                                 reference_path);
+    }
+
+    const fs::path input = fs::canonical(folder_path);
+    if (output_path.empty() && input == input.root_path()) {
+        throw std::runtime_error("Supply an output directory for a root input directory");
+    }
+    const fs::path output = output_path.empty()
+        ? input.parent_path() / ("REGISTERED_" + input.filename().string())
+        : fs::path(output_path);
+
+    // Snapshot before creating any output. Sorting gives repeatable batch order.
+    std::vector<fs::path> sources;
+    for (const auto& entry : fs::directory_iterator(input)) {
+        if (hasTiffExtension(entry.path()) && entry.is_regular_file()) {
+            sources.push_back(entry.path());
+        }
+    }
+    std::ranges::sort(sources);
+    fs::create_directories(output);
+    if (fs::equivalent(input, output)) {
+        throw std::runtime_error("Output directory resolves to the input directory");
+    }
+
+    for (const auto& source : sources) {
+        if (!isUnsignedHeightTiff(source)) {
+            continue;
+        }
+        const fs::path destination = output / source.filename();
+        // symlink_status also detects dangling links before the writer opens them.
+        if (fs::exists(fs::symlink_status(destination))) {
+            throw std::runtime_error("Output already exists: " + destination.string());
+        }
+
+        // todo: find matching luminance image in luminance directory
+
+        auto result = detail::registerLJS8Height(source.string(), reference_path, device_settings, settings);
+
+        // The writer takes int dimensions. Multiply in 64 bits before converting
+        // the count to a native array index (including on 32-bit builds).
+        const auto count = std::uint64_t{result.width} * result.height;
+        if (!result.data || count == 0 || !std::in_range<int>(result.width) ||
+            !std::in_range<int>(result.height) || count != result.valid_map.size()) {
+            throw std::runtime_error("Invalid registered buffer or dimensions: " +
+                                     source.string());
+        }
+
+        // Assign the sentinel in place. No invalid height is read, and the
+        // writer sees a fully initialized raster without a second allocation.
+        for (std::size_t i = 0; i < static_cast<std::size_t>(count); ++i) {
+            if (!result.valid_map.check(i)) {
+                result.data[i] = device_settings.invalid_value;
+            }
+        }
+
+        // saveTiff16Bit expects lines (height) before width.
+        const int status = IRTools::tiff::saveTiff16Bit(
+            destination.string(), result.data.get(),
+            static_cast<int>(result.height), static_cast<int>(result.width));
+        if (status != 0) {
+            fs::remove(destination); // Remove any partial file produced by the writer.
+            throw std::runtime_error("saveTiff16Bit failed (" + std::to_string(status) +
+                                     "): " + destination.string());
+        }
+    }
 }

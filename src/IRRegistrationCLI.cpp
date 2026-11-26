@@ -389,6 +389,7 @@ void printSettings(const RegistrationSettings& settings_, std::ostream& out) {
 
     text << "REGISTRATION SETTINGS\n\n";
 
+    /*
     text << "Device\n";
     if (settings_.device_type == RegistrationDeviceType::DT_LJS8_LASER) {
         row("Type", "LASER");
@@ -414,6 +415,7 @@ void printSettings(const RegistrationSettings& settings_, std::ostream& out) {
             row("Device settings", "<type mismatch>");
         }
     }
+    */
 
     row("Effective X pixel size", settings_.x_pixel_size);
     row("Effective Y pixel size", settings_.y_pixel_size);
@@ -507,8 +509,8 @@ void testSingle(const std::string &reference) {
     reference_data.valid_bitmap.resize(reference_data.width * reference_data.height);
 
     // get height scale and height zero
-    const double height_scale = std::get<IRTools::ImageProcessing::RegistrationLJS8DeviceSettings>(settings.device_settings).height_scale;
-    const double height_zero = std::get<IRTools::ImageProcessing::RegistrationLJS8DeviceSettings>(settings.device_settings).height_zero;
+    const double height_scale = 2.4;
+    const double height_zero = 32678;
 
     // populate source bitmap and scaled data
     for (size_t i = 0; i < reference_data.width * reference_data.height; i++)
@@ -585,7 +587,7 @@ void testSingle(const std::string &reference) {
         IRTools::tiff::saveTiff16Bit(shifted_path, shifted.get(), reference_data.height, reference_data.width);
 
         // run registration using the shift as the source
-        const auto result = registerSingle(shifted_path, reference, std::nullopt);
+        const auto result = registerImage<RegistrationType::LJS8_HEIGHT>(shifted_path, reference, {}, settings);
 
         // ensure that the image dimensions match up
         if (bool width_mismatch = result.width != reference_data.width, height_mismatch = result.height != reference_data.height;
@@ -612,10 +614,10 @@ void testSingle(const std::string &reference) {
         // check each valid data point, taking note of any data points whose validness doesn't match
         for (size_t i = 0; i < size; i++) {
             const bool source_valid = reference_data.valid_bitmap.at(i);
-            const bool shifted_valid = result.valid_bitmap.get();
+            const bool shifted_valid = result.valid_map.check(i);
 
             if (shifted_valid) {
-                const double shifted_scaled = result.heights[i];
+                const double shifted_scaled = result.data[i];
                 const auto shifted_unscaled = static_cast<uint16_t>(std::round(shifted_scaled / height_scale + height_zero));
 
                 buff[i] = shifted_unscaled;
@@ -632,7 +634,7 @@ void testSingle(const std::string &reference) {
                 const uint16_t source_unscaled = reference_data.data[i];
                 const double source_scaled = (static_cast<double>(source_unscaled) - static_cast<double>(height_zero)) * height_scale;
 
-                const double shifted_scaled = result.heights[i];
+                const double shifted_scaled = result.data[i];
                 const auto shifted_unscaled = static_cast<uint16_t>(std::round(shifted_scaled / height_scale + height_zero));
 
                 const double diff_unscaled = shifted_unscaled - source_unscaled;

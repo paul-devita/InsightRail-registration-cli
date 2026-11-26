@@ -30,13 +30,32 @@ namespace IRTools::ImageProcessing
         const std::string& source_path,
         const std::string& reference_path,
         const RegistrationLJS8HeightSettings& device_settings,
-        const RegistrationSettings& settings
+        const RegistrationSettings& settings,
+        const std::string& luminance_path=""
     ) {
         return detail::registerLJS8Height(
             source_path,
             reference_path,
             device_settings,
-            settings
+            settings,
+            luminance_path
+        );
+    }
+    template <RegistrationType Type>
+        requires (Type == RegistrationType::LJS8_HEIGHT)
+    void registerFolder(
+        const std::string& reference_path,
+        const std::string& folder_path,
+        const RegistrationLJS8HeightSettings& device_settings,
+        const RegistrationSettings& settings,
+        const std::string& output_folder=""
+    ) {
+        detail::registerLJS8HeightFolder(
+            reference_path,
+            folder_path,
+            device_settings,
+            settings,
+            output_folder
         );
     }
 

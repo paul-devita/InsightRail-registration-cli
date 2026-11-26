@@ -43,7 +43,7 @@ namespace IRTools::ImageProcessing {
         uint8_t uy_skip;
         double height_zero;
         double height_scale;
-        const std::vector<uint16_t> invalid_values = { 0 };
+        const uint16_t invalid_value = 0;
     };
 
     struct RegistrationLJS8LuminanceSettings {
@@ -53,7 +53,7 @@ namespace IRTools::ImageProcessing {
         uint8_t ly_skip;
         uint8_t ux_skip;
         uint8_t uy_skip;
-        const std::vector<uint8_t> invalid_values = { 0 };
+        const uint8_t invalid_value = 0;
     };
 
     struct RegistrationLevelSettings {
@@ -89,12 +89,15 @@ namespace IRTools::ImageProcessing {
         AtomicBitmap valid_map;
         uint32_t width;
         uint32_t height;
+        std::optional<std::unique_ptr<uint8_t[]>> luminance_data;
     };
 
     struct RegistrationLJS8LuminanceResult {
         std::unique_ptr<uint8_t[]> data;
         uint32_t width;
         uint32_t height;
+        std::optional<std::unique_ptr<uint16_t[]>> height_data;
+        std::optional<AtomicBitmap> valid_map;
     };
 
 }
