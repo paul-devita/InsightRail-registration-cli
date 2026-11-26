@@ -248,7 +248,7 @@ static bool isUnsignedLuminanceTiff(const std::filesystem::path& path) {
  * @param[in] folder_path Input directory. Only its immediate files are examined.
  * @param[in] device_settings LJS8 calibration and the raw value for invalid pixels.
  * @param[in] settings Registration settings forwarded for every source image.
- * @param[in] output_path Destination directory. An empty string selects a sibling
+ * @param[in] output_folder Destination directory. An empty string selects a sibling
  *            of the input directory named REGISTERED_<input directory name>.
  *
  * @details Takes a sorted snapshot of regular .tif and .tiff files (case-insensitive).
@@ -266,8 +266,10 @@ void detail::registerLJS8LuminanceFolder(
     const std::string& folder_path,
     const RegistrationLJS8LuminanceSettings& device_settings,
     const RegistrationSettings& settings,
-    const std::string& output_path)
-{
+    const std::string& output_folder,
+    const std::string& height_folder,
+    const std::string& height_output_folder
+) {
     namespace fs = std::filesystem;
 
     if (!fs::is_directory(folder_path)) {
@@ -279,12 +281,12 @@ void detail::registerLJS8LuminanceFolder(
     }
 
     const fs::path input = fs::canonical(folder_path);
-    if (output_path.empty() && input == input.root_path()) {
+    if (output_folder.empty() && input == input.root_path()) {
         throw std::runtime_error("Supply an output directory for a root input directory");
     }
-    const fs::path output = output_path.empty()
+    const fs::path output = output_folder.empty()
         ? input.parent_path() / ("REGISTERED_" + input.filename().string())
-        : fs::path(output_path);
+        : fs::path(output_folder);
 
     // Snapshot before creating any output. Sorting gives repeatable batch order.
     std::vector<fs::path> sources;
@@ -299,6 +301,63 @@ void detail::registerLJS8LuminanceFolder(
         throw std::runtime_error("Output directory resolves to the input directory");
     }
 
+    // flag for if the height folder is valid
+    bool height_folder_valid = !height_folder.empty();
+
+    // if the height folder is valid, create a map of ids to valid height files
+    std::unordered_map<std::string, std::string> height_sources;
+    fs::path height_folder_path;
+    if (height_folder_valid) {
+        if (!fs::is_directory(height_folder)) {
+            std::cerr << "Warning: height folder is invalid, no longer processing heights along with luminance" << std::endl;
+            height_folder_valid = false;
+            goto HeightFolderInvalid;
+        }
+
+        // get the height output path or set it to a default name if missing
+        height_folder_path = height_output_folder.empty()
+            ? input.parent_path() / ("REGISTERED_HEIGHTS_" + input.filename().string())
+            : fs::path(height_output_folder);
+
+        // create the height output directory and ensure it is different from the input directory
+        fs::create_directories(height_folder_path);
+        if (fs::equivalent(input, height_folder_path)) {
+            throw std::runtime_error("Height output directory resolves to the input directory");
+        }
+
+        // for each file in the directory, extract the 4-digit id and save it to the map
+        for (const auto& entry : fs::directory_iterator(height_folder_path)) {
+            // verify that the file is a tiff image and a regular file
+            if (hasTiffExtension(entry.path()) && entry.is_regular_file()) {
+                // extract the stem
+                const std::string stem = entry.path().stem().string();
+
+                // ensure that the stem is at least IR_IMAGE_ID_SIZE
+                if (stem.size() >= IR_IMAGE_ID_SIZE) {
+                    // extract the string id
+                    const std::string id = stem.substr(0, IR_IMAGE_ID_SIZE);
+
+                    // ensure that the id is all numeric characters
+                    bool is_numeric = true;
+                    for (const char& c : id) {
+                        if (!std::isdigit(c)) {
+                            is_numeric = false;
+                            break;
+                        }
+                    }
+
+                    // skip adding the file if it has an invalid id
+                    if (!is_numeric)
+                        continue;
+
+                    // add the file to the map
+                    height_sources.insert({id, entry.path().filename().string()});
+                }
+            }
+        }
+    }
+HeightFolderInvalid:
+
     for (const auto& source : sources) {
         if (!isUnsignedLuminanceTiff(source)) {
             continue;
@@ -309,8 +368,33 @@ void detail::registerLJS8LuminanceFolder(
             throw std::runtime_error("Output already exists: " + destination.string());
         }
 
-        auto result = detail::registerLJS8Luminance(
-            source.string(), reference_path, device_settings, settings);
+        // extract the filename
+        const std::string source_stem = source.stem().string();
+
+        // height source file
+        std::string height_path = "";
+
+        // check if the name of the file is at least 4 in length, and contains a 4-digit id at the start
+        if (height_folder_valid && source_stem.size() >= IR_IMAGE_ID_SIZE) {
+            // extract a string view of the first IR_IMAGE_ID_SIZE characters
+            const std::string source_id = source_stem.substr(0, IR_IMAGE_ID_SIZE);
+
+            // ensure that each character is numeric
+            for (const char& c : source_id) {
+                if (!std::isdigit(c))
+                    // if the filename prefix is not all digits, abandon processing the height data
+                    goto HeightInvalidOrNotFound;
+            }
+
+            // fetch the height path for the matching height tiff if it exists
+            if (height_sources.contains(source_id)) {
+                height_path = height_sources.at(source_id);
+            }
+        }
+    HeightInvalidOrNotFound:
+
+        // register the luminance image, saving the result
+        auto result = registerLJS8Luminance(source.string(), reference_path, device_settings, settings, height_path);
 
         // The writer takes int dimensions. Multiply in 64 bits before converting
         // the count to a native array index (including on 32-bit builds).
@@ -322,13 +406,30 @@ void detail::registerLJS8LuminanceFolder(
         }
 
         // saveTiff16Bit expects lines (height) before width.
-        const int status = IRTools::tiff::saveTiff8Bit(
+        int status = IRTools::tiff::saveTiff8Bit(
             destination.string(), result.data.get(),
             static_cast<int>(result.height), static_cast<int>(result.width));
         if (status != 0) {
             fs::remove(destination); // Remove any partial file produced by the writer.
             throw std::runtime_error("saveTiff16Bit failed (" + std::to_string(status) +
                                      "): " + destination.string());
+        }
+
+        // save the height data if it is there
+        if (result.height_data != std::nullopt) {
+            const fs::path height_destination = height_folder_path / height_path;
+
+            // save the height data to the destination
+            status = IRTools::tiff::saveTiff16Bit(
+                height_destination.string(), result.height_data.value().get(),
+                static_cast<int>(result.height), static_cast<int>(result.width));
+
+            // if the save fails, remove any partial file and log the error
+            if (status != 0) {
+                fs::remove(height_destination); // Remove any partial file produced by the writer.
+                std::cerr << "Warning: saveTiff8Bit failed (" << std::to_string(status) <<
+                                         "): " << destination.string() << std::endl;
+            }
         }
     }
 }

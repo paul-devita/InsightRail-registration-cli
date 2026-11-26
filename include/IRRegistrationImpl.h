@@ -13,6 +13,8 @@
 
 namespace IRTools::ImageProcessing::detail {
 
+    constexpr size_t IR_IMAGE_ID_SIZE = 4;
+
     typedef geo::PointCloud PointCloud;
 
 
@@ -55,7 +57,9 @@ namespace IRTools::ImageProcessing::detail {
         const std::string& folder_path,
         const RegistrationLJS8HeightSettings& device_settings,
         const RegistrationSettings& settings,
-        const std::string& output_path
+        const std::string& output_folder,
+        const std::string& luminance_folder,
+        const std::string& luminance_output_folder
     );
 
     RegistrationLJS8LuminanceResult registerLJS8Luminance(
@@ -70,7 +74,9 @@ namespace IRTools::ImageProcessing::detail {
         const std::string& folder_path,
         const RegistrationLJS8LuminanceSettings& device_settings,
         const RegistrationSettings& settings,
-        const std::string& output_path
+        const std::string& output_folder,
+        const std::string& height_folder,
+        const std::string& height_output_folder
     );
 
 
