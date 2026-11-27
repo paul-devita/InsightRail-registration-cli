@@ -1,28 +1,31 @@
 // Copyright (c) 2026 INSIGHT RAIL LLC. All rights reserved.
 #pragma once
 
-#include <IRRegistration.h>
 #include <IRRegistrationTypes.h>
 
-using namespace IRTools::ImageProcessing;
+constexpr IRTools::ImageProcessing::RegistrationLJS8HeightSettings RegistrationHeightDefaultSettings = {
+    .x_raw_pixel_spacing = 50,
+    .y_raw_pixel_spacing = 50,
+    .lx_skip = 1,
+    .ly_skip = 1,
+    .ux_skip = 1,
+    .uy_skip = 1,
+    .height_zero = 32678,
+    .height_scale = 2.4,
+    .invalid_value = 0
+};
 
-const RegistrationSettings LJS8DefaultSettings = {
-    /*
-    .device_type = DT_LJS8_LASER,
+constexpr IRTools::ImageProcessing::RegistrationLJS8LuminanceSettings RegistrationLuminanceDefaultSettings = {
+    .x_raw_pixel_spacing = 50,
+    .y_raw_pixel_spacing = 50,
+    .lx_skip = 1,
+    .ly_skip = 1,
+    .ux_skip = 1,
+    .uy_skip = 1,
+    .invalid_value = 0
+};
 
-    .device_settings = RegistrationLJS8DeviceSettings{
-        .x_raw_pixel_spacing = 50,
-        .y_raw_pixel_spacing = 50,
-        .lx_skip = 1,
-        .ly_skip = 1,
-        .ux_skip = 1,
-        .uy_skip = 1,
-        .height_zero = 32678,
-        .height_scale = 2.4,
-        .invalid_values = { 0 }
-    },
-    */
-
+const IRTools::ImageProcessing::RegistrationSettings RegistrationDefaultSettings = {
     .x_pixel_size = 50,
     .y_pixel_size = 50,
 
@@ -45,5 +48,6 @@ const RegistrationSettings LJS8DefaultSettings = {
     .max_center_shift = 10000000, // altered to appease testing
     .max_rotation_deg = 1.0,
     .min_constraint_ratio = 1e-15, // altered to appease testing
-    .global_mode = RGM_OFF
+    .global_mode = IRTools::ImageProcessing::RGM_OFF
 };
+

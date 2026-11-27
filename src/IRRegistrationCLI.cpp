@@ -1,498 +1,632 @@
 
-#include <IRRegistration.h>
 #include <IRImageProcessingDefaults.h>
+#include <TiffOperations.h>
+#include <IRRegistration.h>
 
-#include <iostream>
-#include <string>
-#include <utility>
-#include <vector>
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
 #include <charconv>
-#include <cctype>
-#include <iomanip>
+#include <cmath>
+#include <cstddef>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iostream>
 #include <optional>
+#include <ostream>
 #include <stdexcept>
+#include <string>
 #include <string_view>
+#include <system_error>
+#include <type_traits>
+#include <utility>
 #include <variant>
+#include <vector>
 
-#include "TiffOperations.h"
 
-#define VERSION "v1.0"
+using Tokens = std::vector<std::string>;
 
-/*
-COMMANDS:
-help - lists command
-settings - settings related commands
-    settings view -> prints current registration settings
-    settings set <id> <val> -> sets the designated setting
-    settings default -> sets settings to default vals
-    settings import <json> -> sets the settings to the json
-    settings export -> exports current settings to json
-register - settings related to registration
-    register folder <height_path> <optional: lum_path> -> registers all images in the designated folder, saves to "<path>_REGISTERED"
-    register single <height_path> <optional: lum_path> -> registers a single image
-*/
-namespace {
-    struct Token {
-        std::string text;
-        bool isList = false;
-    };
+class CommandError : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
 
-    enum class CommandType {
-        Help,
-        Exit,
-        Test,
-        SettingsView,
-        SettingsSet,
-        SettingsDefault,
-        SettingsImport,
-        SettingsExport,
-        RegisterFolder,
-        RegisterSingle
-    };
-
-    struct SettingAssignment {
-        std::string id;
-        Token value;  // Preserves whether the value was a number list.
-    };
-
-    struct ImportArguments {
-        std::string filePath;
-    };
-
-    struct RegistrationArguments {
-        std::string heightPath;
-        std::string referenceHeightPath;
-        std::optional<std::string> lumPath;
-    };
-
-    struct TestArguments {
-        std::string heightPath;
-    };
-
-    struct Command {
-        CommandType type;
-        std::variant<std::monostate, SettingAssignment,
-            ImportArguments, RegistrationArguments, TestArguments> arguments;
-    };
-
-}
-static std::vector<Token> parseTokens(std::string_view input);
-static Command processCommand(std::string_view input);
-static void runCommand(const Command& command);
-
-static void printHelp(std::ostream& out = std::cout);
-static void printSettings(const RegistrationSettings& settings_, std::ostream& out = std::cout);
-static RegistrationLJS8HeightResult registerSingle(std::string source, std::string reference, const std::optional<std::string>& luminance);
-static void testSingle(const std::string& reference);
-
-static IRTools::ImageProcessing::RegistrationSettings settings = LJS8DefaultSettings;
-
-int main(void) {
-    std::cout << "InsightRail Image Registration CLI " << VERSION << std::endl;
-    std::cout << "Copyright (c) 2026 INSIGHT RAIL LLC. All rights reserved." << std::endl;
-
-    bool running = true;
-
-    while (running) {
-        std::cout << "IRImageProcessing>>";
-        std::string input;
-        std::getline(std::cin, input);
-
-        try {
-            // parse command from tokens
-            const Command c = processCommand(input);
-            runCommand(c);
-        }
-        catch (const std::invalid_argument& e) {
-            std::cout << "ERROR: " << e.what() << std::endl;
-        }
+/// Split a line on whitespace. Backslashes in Windows paths are ordinary characters.
+/// Each token owns its text, so the caller may reuse the getline buffer immediately.
+inline Tokens generateTokens(std::string_view line) {
+    constexpr std::string_view whitespace = " \t\r\n\f\v";
+    Tokens tokens;
+    auto begin = line.find_first_not_of(whitespace);
+    while (begin != line.npos) {
+        const auto end = line.find_first_of(whitespace, begin);
+        tokens.emplace_back(line.substr(begin, end - begin));
+        begin = line.find_first_not_of(whitespace, end);
     }
-}
-
-static std::vector<Token> parseTokens(std::string_view input) {
-    auto isSpace = [](char ch) {
-        return std::isspace(static_cast<unsigned char>(ch)) != 0;
-    };
-
-    auto trim = [&](std::string_view value) {
-        while (!value.empty() && isSpace(value.front())) {
-            value.remove_prefix(1);
-        }
-        while (!value.empty() && isSpace(value.back())) {
-            value.remove_suffix(1);
-        }
-        return value;
-    };
-
-    std::vector<Token> tokens;
-    std::size_t pos = 0;
-
-    while (pos < input.size()) {
-        while (pos < input.size() && isSpace(input[pos])) {
-            ++pos;
-        }
-        if (pos == input.size()) {
-            break;
-        }
-
-        const std::size_t start = pos;
-
-        if (input[pos] != '[') {
-            while (pos < input.size() && !isSpace(input[pos])) {
-                ++pos;
-            }
-            tokens.push_back({std::string(input.substr(start, pos - start)), false});
-            continue;
-        }
-
-        const std::size_t close = input.find(']', pos + 1);
-        if (close == std::string_view::npos ||
-            (close + 1 < input.size() && !isSpace(input[close + 1]))) {
-            throw std::invalid_argument("Malformed number list");
-        }
-
-        const auto contents = input.substr(pos + 1, close - pos - 1);
-        if (contents.empty() || contents.find('[') != std::string_view::npos) {
-            throw std::invalid_argument("Malformed number list");
-        }
-
-        // Check each comma-separated entry. The actual numbers remain in
-        // Token::text for the command handler to convert when needed.
-        std::size_t entryStart = 0;
-        while (true) {
-            const std::size_t comma = contents.find(',', entryStart);
-            auto entry = trim(contents.substr(
-                entryStart,
-                comma == std::string_view::npos
-                    ? std::string_view::npos
-                    : comma - entryStart));
-
-            if (!entry.empty() && entry.front() == '+') {
-                entry.remove_prefix(1);
-            }
-            if (entry.empty()) {
-                throw std::invalid_argument("Empty number in list");
-            }
-
-            double number;
-            const auto [end, error] = std::from_chars(
-                entry.data(), entry.data() + entry.size(),
-                number, std::chars_format::general);
-
-            if (error != std::errc{} ||
-                end != entry.data() + entry.size() ||
-                !std::isfinite(number)) {
-                throw std::invalid_argument("Invalid number in list");
-            }
-
-            if (comma == std::string_view::npos) {
-                break;
-            }
-            entryStart = comma + 1;
-        }
-
-        pos = close + 1;
-        tokens.push_back({std::string(input.substr(start, pos - start)), true});
-    }
-
     return tokens;
 }
 
-static Command processCommand(std::string_view input) {
-    const auto tokens = parseTokens(input);
+enum class Mode { Registration, Height, Luminance };
+enum class Scope { Single, Folder };
+enum class LevelField { VoxelSize, CorrespondenceDistance, MaxIterations };
 
-    auto require = [](bool condition, const char* usage) {
-        if (!condition) {
-            throw std::invalid_argument(usage);
-        }
-    };
+struct Help {};
+struct Exit {};
+struct Reset { Mode mode; };
 
-    if (tokens.empty()) {
-        throw std::invalid_argument("Enter a command");
-    }
+struct AddLevel { IRTools::ImageProcessing::RegistrationLevelSettings level; };
+struct DeleteLevel { std::size_t index; };
+struct ReplaceLevel { std::size_t index; IRTools::ImageProcessing::RegistrationLevelSettings level; };
+struct EditLevel {
+    std::size_t index;
+    LevelField field;
+    std::variant<double, std::uint16_t> value;
+};
 
-    if (tokens[0].text == "help") {
-        require(tokens.size() == 1, "Usage: help");
-        return {CommandType::Help, std::monostate{}};
-    }
+struct Auxiliary {
+    std::string source;
+    std::string output;
+};
+struct Register {
+    Scope scope;
+    Mode mode;
+    std::string source;
+    std::string reference;
+    std::string output;
+    std::optional<Auxiliary> auxiliary;
+};
 
-    if (tokens[0].text == "exit") {
-        require(tokens.size() == 1, "Usage: exit");
-        return {CommandType::Exit, std::monostate{}};
-    }
+// A parsed scalar command owns its typed value and the member to update.
+// No pointer or reference to the live settings is captured while parsing.
+template<class S>
+struct SetScalar {
+    std::function<void(S&)> assign;
+};
 
-    if (tokens[0].text == "test") {
-        require(tokens.size() == 2, "Usage: test <height_path>");
-        return {CommandType::Test, TestArguments{tokens[1].text}};
-    }
+using SetRegistration = SetScalar<IRTools::ImageProcessing::RegistrationSettings>;
+using SetHeight = SetScalar<IRTools::ImageProcessing::RegistrationLJS8HeightSettings>;
+using SetLuminance = SetScalar<IRTools::ImageProcessing::RegistrationLJS8LuminanceSettings>;
 
-    if (tokens[0].text == "settings") {
-        require(tokens.size() >= 2, "Usage: settings <subcommand>");
+struct Display { Mode mode; };
+struct Import { Mode mode; std::string path; };
+struct Export { Mode mode; std::string path; };
 
-        const auto& action = tokens[1].text;
+using Command = std::variant<Help, Exit, SetRegistration, SetHeight, SetLuminance,
+                             AddLevel, DeleteLevel, ReplaceLevel, EditLevel,
+                             Reset, Display, Import, Export, Register>;
 
-        if (action == "view") {
-            require(tokens.size() == 2, "Usage: settings view");
-            return {CommandType::SettingsView, std::monostate{}};
-        }
-        if (action == "default") {
-            require(tokens.size() == 2, "Usage: settings default");
-            return {CommandType::SettingsDefault, std::monostate{}};
-        }
-        if (action == "export") {
-            require(tokens.size() == 2, "Usage: settings export");
-            return {CommandType::SettingsExport, std::monostate{}};
-        }
-        if (action == "import") {
-            require(tokens.size() == 3 && !tokens[2].isList,
-                    "Usage: settings import <json_file_path>");
-            return {CommandType::SettingsImport,
-                    ImportArguments{tokens[2].text}};
-        }
-        if (action == "set") {
-            require(tokens.size() == 4 && !tokens[2].isList,
-                    "Usage: settings set <id> <val>");
-            return {CommandType::SettingsSet,
-                    SettingAssignment{tokens[2].text, tokens[3]}};
-        }
+namespace detail {
 
-        throw std::invalid_argument("Unknown settings subcommand");
-    }
-
-    if (tokens[0].text == "register") {
-        constexpr auto usage =
-            "Usage: register <folder|single> "
-            "<height_path> <reference_height_path> [lum_path]";
-
-        require(tokens.size() >= 2, usage);
-
-        const auto& action = tokens[1].text;
-        const bool folder = action == "folder";
-        require(folder || action == "single", usage);
-
-        require((tokens.size() == 4 || tokens.size() == 5) &&
-                    !tokens[2].isList &&
-                    !tokens[3].isList &&
-                    (tokens.size() == 4 || !tokens[4].isList),
-                usage);
-
-        RegistrationArguments args{
-            .heightPath = tokens[2].text,
-            .referenceHeightPath = tokens[3].text,
-            .lumPath = tokens.size() == 5
-                ? std::optional<std::string>{tokens[4].text}
-                : std::nullopt
-    };
-
-        return {
-            .type = folder ? CommandType::RegisterFolder
-                           : CommandType::RegisterSingle,
-            .arguments = args
-        };
-    }
-
-    throw std::invalid_argument("Unknown command");
-}
-
-static void runCommand(const Command& command) {
-    switch (command.type) {
-        case CommandType::Help:
-            printHelp();
-            break;
-        case CommandType::Exit:
-            std::exit(0);
-            break;
-        case CommandType::Test: {
-            const auto& args = std::get<TestArguments>(command.arguments);
-            DEBUG_LOG("CLI: running test on " << args.heightPath);
-            testSingle(args.heightPath);
-            break;
-        }
-        case CommandType::SettingsView:
-            printSettings(settings);
-            break;
-        case CommandType::SettingsSet:
-        case CommandType::SettingsDefault:
-            settings = LJS8DefaultSettings;
-            break;
-        case CommandType::SettingsImport:
-        case CommandType::SettingsExport:
-        case CommandType::RegisterFolder:
-        case CommandType::RegisterSingle: {
-            const auto& args = std::get<RegistrationArguments>(command.arguments);
-            DEBUG_LOG("CLI: calling register single");
-            registerSingle(
-                args.heightPath,
-                args.referenceHeightPath,
-                args.lumPath
-            );
-            DEBUG_LOG("CLI: register single returned");
-            break;
+template<class T>
+T number(std::string_view text, std::string_view field) {
+    const auto original = text;
+    // from_chars supports a leading minus for signed types, but no leading plus.
+    if (text.starts_with('+')) {
+        text.remove_prefix(1);
+        if (text.starts_with('-')) {
+            throw CommandError("Invalid " + std::string(field) + ": " + std::string(original));
         }
     }
-}
-
-void printHelp(std::ostream& out) {
-    out << R"(Registration CLI
-
-GENERAL
-  help
-      Show this command list.
-  exit
-      Quit the program.
-
-SETTINGS
-  settings view
-      Display the current registration settings.
-
-  settings set <id> <value>
-      Set one setting. A value may be a single token or a number list
-      such as [1, 2, 3].
-
-  settings default
-      Restore the default registration settings.
-
-  settings import <json_file_path>
-      Load registration settings from a JSON file.
-
-  settings export
-      Export the current registration settings to JSON.
-
-REGISTRATION
-  register folder <source> <reference> [lum_path]
-      Register all images in the designated folder. Results are saved
-      to "<source>_REGISTERED".
-
-  register single <source> <reference> [lum_path]
-      Register one image.
-
-EXAMPLES
-  settings set voxel_sizes [4, 2, 1]
-  settings import config.json
-  register folder ./images
-  register single ./images/height.tif ./images/luminance.tif
-
-Arguments in [square brackets] are optional. Number lists must use
-square brackets and comma-separated numbers. Paths cannot contain spaces
-with the current command parser.
-)";
-}
-
-void printSettings(const RegistrationSettings& settings_, std::ostream& out) {
-    std::ostringstream text;
-    text << std::boolalpha << std::setprecision(6);
-
-    auto row = [&](std::string_view label, const auto& value) {
-        text << "  " << std::left << std::setw(32) << label
-             << value << '\n';
-    };
-
-    text << "REGISTRATION SETTINGS\n\n";
-
-    /*
-    text << "Device\n";
-    if (settings_.device_type == RegistrationDeviceType::DT_LJS8_LASER) {
-        row("Type", "LASER");
-
-        if (const auto* laser = std::get_if<RegistrationLJS8DeviceSettings>(&settings_.device_settings)) {
-            row("Raw X pixel spacing (um)", laser->x_raw_pixel_spacing);
-            row("Raw Y pixel spacing (um)", laser->y_raw_pixel_spacing);
-            row("Laser X skip", static_cast<unsigned>(laser->lx_skip));
-            row("Laser Y skip", static_cast<unsigned>(laser->ly_skip));
-            row("User X skip", static_cast<unsigned>(laser->ux_skip));
-            row("User Y skip", static_cast<unsigned>(laser->uy_skip));
-            row("Height zero", laser->height_zero);
-            row("Height scale", laser->height_scale);
-
-            text << "  " << std::left << std::setw(32)
-                 << "Invalid values" << '[';
-            for (std::size_t i = 0; i < laser->invalid_values.size(); ++i) {
-                if (i != 0) text << ", ";
-                text << laser->invalid_values[i];
+    T value{};
+    if (!text.empty()) {
+        const auto end = text.data() + text.size();
+        const auto [ptr, ec] = std::from_chars(text.data(), end, value);
+        if (ec == std::errc{} && ptr == end) {
+            if constexpr (!std::is_floating_point_v<T>) {
+                return value;
+            } else if (std::isfinite(value)) {
+                return value;
             }
-            text << "]\n";
-        } else {
-            row("Device settings", "<type mismatch>");
         }
     }
-    */
-
-    row("Effective X pixel size", settings_.x_pixel_size);
-    row("Effective Y pixel size", settings_.y_pixel_size);
-
-    text << "\nRegistration levels\n";
-    if (settings_.levels.empty()) {
-        text << "  None\n";
-    } else {
-        for (std::size_t i = 0; i < settings_.levels.size(); ++i) {
-            const auto& level = settings_.levels[i];
-            text << "  Level " << i
-                 << ": voxel=" << level.voxel_size << " um"
-                 << ", correspondence=" << level.correspondence_distance << " um"
-                 << ", iterations=" << level.max_iterations << '\n';
-        }
-    }
-
-    text << "\nRefinement\n";
-    row("Relative fitness", settings_.relative_fitness);
-    row("Relative RMSE", settings_.relative_rmse);
-    row("Normal radius factor", settings_.normal_radius_factor);
-    row("Robust scale", (settings_.robust_scale == std::nullopt ? 0.0 : settings_.robust_scale.value()));
-
-    text << "\nGlobal registration\n";
-    row("Global voxel size", settings_.global_voxel_size);
-    row("RANSAC iterations", settings_.ransac_iterations);
-    row("RANSAC confidence", settings_.ransac_confidence);
-    row("Random seed", settings_.random_seed);
-    row("Global mode (enum value)", static_cast<int>(settings_.global_mode));
-
-    text << "\nAcceptance limits\n";
-    row("Minimum fitness", settings_.min_fitness);
-    row("Maximum plane RMSE", settings_.max_plane_rmse);
-    row("Maximum center shift", settings_.max_center_shift);
-    row("Maximum rotation (deg)", settings_.max_rotation_deg);
-    row("Minimum constraint ratio", settings_.min_constraint_ratio);
-
-    text << "\nOutput\n";
-    row("Interpolation mode (enum value)",
-        static_cast<int>(settings_.interpolation_mode));
-
-    out << text.str();
+    throw CommandError("Invalid or out-of-range " + std::string(field) + ": " + std::string(original));
 }
 
-static RegistrationLJS8HeightResult registerSingle(const std::string& source, const std::string& reference, const std::optional<std::string>& luminance) {
-    const RegistrationLJS8HeightSettings device_settings{
-        .x_raw_pixel_spacing = 50.0,
-        .y_raw_pixel_spacing = 50.0,
-        .lx_skip = 1,
-        .ly_skip = 1,
-        .ux_skip = 1,
-        .uy_skip = 1,
-        .height_zero = 32678,
-        .height_scale = 2.4
+inline Mode parseMode(std::string_view text) {
+    if (text == "registration") return Mode::Registration;
+    if (text == "height") return Mode::Height;
+    if (text == "luminance") return Mode::Luminance;
+    throw CommandError("Unknown mode: " + std::string(text));
+}
+
+inline std::string_view trim(std::string_view part) {
+    const auto first = part.find_first_not_of(" \t");
+    if (first == part.npos) return {};
+    return part.substr(first, part.find_last_not_of(" \t") - first + 1);
+}
+
+// Only a CSV argument may span tokens. Preserve intervening spaces so "1 2"
+// still fails numeric validation instead of being joined into "12".
+inline IRTools::ImageProcessing::RegistrationLevelSettings parseLevel(const Tokens& tokens, std::size_t start) {
+    std::string joined = tokens.at(start);
+    for (auto i = start + 1; i < tokens.size(); ++i) {
+        joined += ' ';
+        joined += tokens[i];
+    }
+    const std::string_view text = joined;
+    const auto first = text.find(',');
+    const auto second = first == text.npos ? text.npos : text.find(',', first + 1);
+    if (second == text.npos || text.find(',', second + 1) != text.npos) {
+        throw CommandError("Expected voxel_size,correspondence_distance,max_iterations");
+    }
+    return {
+        number<double>(trim(text.substr(0, first)), "voxel_size"),
+        number<double>(trim(text.substr(first + 1, second - first - 1)), "correspondence_distance"),
+        number<std::uint16_t>(trim(text.substr(second + 1)), "max_iterations")
+    };
+}
+
+// The parser also accepts externally built token lists, so validate paths here.
+inline const std::string& pathToken(const std::string& path) {
+    if (path.empty() || path.find_first_of(" \t\r\n\f\v") != path.npos ||
+        path.front() == '"' || path.front() == '\'' || path.back() == '"' || path.back() == '\'') {
+        throw CommandError("Expected an unquoted path containing no spaces: " + path);
+    }
+    return path;
+}
+
+inline Register parseRegister(const Tokens& t) {
+    if (t.size() != 6 && t.size() != 8) {
+        throw CommandError("Usage: register single|folder height|luminance source reference output [aux_source aux_output]");
+    }
+    Scope scope;
+    if (t[1] == "single") scope = Scope::Single;
+    else if (t[1] == "folder") scope = Scope::Folder;
+    else throw CommandError("Unknown registration scope: " + t[1]);
+
+    const auto mode = parseMode(t[2]);
+    if (mode == Mode::Registration) throw CommandError("Expected height or luminance");
+    Register result{scope, mode, pathToken(t[3]), pathToken(t[4]), pathToken(t[5]), std::nullopt};
+    if (t.size() == 8) result.auxiliary = Auxiliary{pathToken(t[6]), pathToken(t[7])};
+    return result;
+}
+
+inline void sortLevels(std::vector<IRTools::ImageProcessing::RegistrationLevelSettings>& levels) {
+    // Equal voxel sizes retain their relative order.
+    std::ranges::stable_sort(levels, [](const auto& a, const auto& b) {
+        return a.voxel_size > b.voxel_size;
+    });
+}
+
+inline void checkIndex(std::size_t index, const std::vector<IRTools::ImageProcessing::RegistrationLevelSettings>& levels) {
+    if (index >= levels.size()) {
+        throw CommandError("Level index " + std::to_string(index) +
+                           " is out of range (level count " + std::to_string(levels.size()) + ")");
+    }
+}
+
+// A single list of writable fields for each settings type keeps parsing, JSON,
+// and reset in agreement. Read-only invalid_value and vector levels are separate.
+
+template<class S, class F>
+void fields(F&& f) {
+    if constexpr (std::is_same_v<S, IRTools::ImageProcessing::RegistrationSettings>) {
+        f("x_pixel_size", &S::x_pixel_size);
+        f("y_pixel_size", &S::y_pixel_size);
+        f("relative_fitness", &S::relative_fitness);
+        f("relative_rmse", &S::relative_rmse);
+        f("normal_radius_factor", &S::normal_radius_factor);
+        f("robust_scale", &S::robust_scale);
+        f("global_voxel_size", &S::global_voxel_size);
+        f("ransac_iterations", &S::ransac_iterations);
+        f("ransac_confidence", &S::ransac_confidence);
+        f("random_seed", &S::random_seed);
+        f("min_fitness", &S::min_fitness);
+        f("max_plane_rmse", &S::max_plane_rmse);
+        f("max_center_shift", &S::max_center_shift);
+        f("max_rotation_deg", &S::max_rotation_deg);
+        f("min_constraint_ratio", &S::min_constraint_ratio);
+        f("global_mode", &S::global_mode);
+        f("interpolation_mode", &S::interpolation_mode);
+        f("min_point_count", &S::min_point_count);
+    } else {
+        f("x_raw_pixel_spacing", &S::x_raw_pixel_spacing);
+        f("y_raw_pixel_spacing", &S::y_raw_pixel_spacing);
+        f("lx_skip", &S::lx_skip);
+        f("ly_skip", &S::ly_skip);
+        f("ux_skip", &S::ux_skip);
+        f("uy_skip", &S::uy_skip);
+        if constexpr (std::is_same_v<S, IRTools::ImageProcessing::RegistrationLJS8HeightSettings>) {
+            f("height_zero", &S::height_zero);
+            f("height_scale", &S::height_scale);
+        }
+    }
+}
+
+// Only operational enum values appear here. These tables serve both the CLI
+// and JSON, so an exported spelling is always accepted on import.
+template<class E> struct EnumChoice { std::string_view name; E value; };
+inline constexpr EnumChoice<IRTools::ImageProcessing::RegistrationGlobalMode> globalModes[] = {
+    {"RGM_OFF", IRTools::ImageProcessing::RGM_OFF}, {"RGM_ALWAYS", IRTools::ImageProcessing::RGM_ALWAYS}, {"RGM_ON_FAILURE", IRTools::ImageProcessing::RGM_ON_FAILURE}
+};
+inline constexpr EnumChoice<IRTools::ImageProcessing::RegistrationInterpolationMode> interpolationModes[] = {
+    {"RIM_LINEAR", IRTools::ImageProcessing::RIM_LINEAR}, {"RIM_NEAREST", IRTools::ImageProcessing::RIM_NEAREST}
+};
+
+template<class E>
+constexpr const auto& choices() {
+    if constexpr (std::is_same_v<E, IRTools::ImageProcessing::RegistrationGlobalMode>) return globalModes;
+    else return interpolationModes;
+}
+
+template<class T>
+T parseValue(std::string_view token, std::string_view field) {
+    if constexpr (std::is_enum_v<T>) {
+        for (const auto& choice : choices<T>()) {
+            if (choice.name == token) return choice.value;
+        }
+        throw CommandError("Unknown " + std::string(field) + ": " + std::string(token));
+    } else if constexpr (std::is_same_v<T, std::optional<double>>) {
+        if (token == "null") return std::nullopt;
+        return number<double>(token, field);
+    } else {
+        return number<T>(token, field);
+    }
+}
+
+template<class S>
+SetScalar<S> parseSetting(std::string_view key, std::string_view token) {
+    SetScalar<S> result;
+    fields<S>([&](std::string_view name, auto member) {
+        if (name != key) return;
+        using T = std::remove_cvref_t<decltype(std::declval<S&>().*member)>;
+        const T value = parseValue<T>(token, name);
+        result.assign = [member, value](S& target) { target.*member = value; };
+    });
+    if (!result.assign) {
+        throw CommandError("Unknown or read-only setting: " + std::string(key));
+    }
+    return result;
+}
+
+inline Command parseLevelCommand(const Tokens& tokens) {
+    if (tokens.size() < 5) throw CommandError("Expected a levels action and its arguments");
+    const auto& action = tokens[3];
+    if (action == "add") return AddLevel{parseLevel(tokens, 4)};
+    if (action == "delete" && tokens.size() == 5) {
+        return DeleteLevel{number<std::size_t>(tokens[4], "level_index")};
+    }
+    if (action != "set" || tokens.size() < 6) {
+        throw CommandError("Invalid levels command. Type help for usage.");
+    }
+
+    const auto index = number<std::size_t>(tokens[4], "level_index");
+    const auto& field = tokens[5];
+    if (field == "voxel_size" || field == "correspondence_distance" || field == "max_iterations") {
+        if (tokens.size() != 7) throw CommandError("Expected one value for " + field);
+        if (field == "max_iterations") {
+            return EditLevel{index, LevelField::MaxIterations, number<std::uint16_t>(tokens[6], field)};
+        }
+        const auto which = field == "voxel_size" ? LevelField::VoxelSize : LevelField::CorrespondenceDistance;
+        return EditLevel{index, which, number<double>(tokens[6], field)};
+    }
+    return ReplaceLevel{index, parseLevel(tokens, 5)};
+}
+
+} // namespace detail
+
+/**
+ * @brief Parses an entire command without changing the live settings.
+ * @throws CommandError for an unknown command, field, enum, invalid number, or
+ *         wrong argument count. Level index bounds depend on the current vector
+ *         and are checked by runCommand immediately before applying the edit.
+ */
+inline Command parseCommand(const Tokens& tokens) {
+    if (tokens.empty()) throw CommandError("Empty command");
+    const auto& verb = tokens.front();
+    if (verb == "register") return detail::parseRegister(tokens);
+    if (verb == "help" && tokens.size() == 1) return Help{};
+    if (verb == "exit" && tokens.size() == 1) return Exit{};
+    if (verb != "settings" || tokens.size() < 3) {
+        throw CommandError("Invalid command. Type help for usage.");
+    }
+
+    const auto mode = detail::parseMode(tokens[1]);
+    const auto& action = tokens[2];
+    if (action == "reset" && tokens.size() == 3) return Reset{mode};
+    if (action == "display" && tokens.size() == 3) return Display{mode};
+    if (action == "import" && tokens.size() == 4) return Import{mode, detail::pathToken(tokens[3])};
+    if (action == "export" && tokens.size() == 4) return Export{mode, detail::pathToken(tokens[3])};
+    if (action == "levels" && mode == Mode::Registration) return detail::parseLevelCommand(tokens);
+    if (action == "set" && tokens.size() == 5) {
+        const auto& id = tokens[3];
+        const auto& value = tokens[4];
+        switch (mode) {
+        case Mode::Registration: return detail::parseSetting<IRTools::ImageProcessing::RegistrationSettings>(id, value);
+        case Mode::Height: return detail::parseSetting<IRTools::ImageProcessing::RegistrationLJS8HeightSettings>(id, value);
+        case Mode::Luminance: return detail::parseSetting<IRTools::ImageProcessing::RegistrationLJS8LuminanceSettings>(id, value);
+        }
+    }
+    throw CommandError("Invalid settings command. Type help for usage.");
+}
+
+namespace detail {
+
+// The device structs contain a const invalid_value. Copy their writable fields
+// individually so resets and imports work with the original type declarations.
+template<class S>
+void commit(S& destination, S value) {
+    if constexpr (std::is_same_v<S, IRTools::ImageProcessing::RegistrationSettings>) {
+        sortLevels(value.levels);
+        destination = std::move(value);
+    } else {
+        if (destination.invalid_value != value.invalid_value) {
+            throw CommandError("invalid_value differs from the device's read-only value");
+        }
+        fields<S>([&](std::string_view, auto member) { destination.*member = value.*member; });
+    }
+}
+
+using Json = nlohmann::json;
+
+template<class T>
+Json encode(const T& value) {
+    if constexpr (std::is_enum_v<T>) {
+        for (const auto& choice : choices<T>()) {
+            if (choice.value == value) return std::string(choice.name);
+        }
+        throw CommandError("Settings contain an invalid enum value");
+    } else if constexpr (std::is_same_v<T, std::optional<double>>) {
+        return value ? encode(*value) : Json(nullptr);
+    } else {
+        if constexpr (std::is_floating_point_v<T>) {
+            if (!std::isfinite(value)) throw CommandError("Cannot export a non-finite setting");
+        }
+        return value;
+    }
+}
+
+template<class T>
+T decode(const Json& value, std::string_view field) {
+    if constexpr (std::is_enum_v<T>) {
+        if (value.is_string()) return parseValue<T>(value.get_ref<const std::string&>(), field);
+    } else if constexpr (std::is_same_v<T, std::optional<double>>) {
+        if (value.is_null()) return std::nullopt;
+        return decode<double>(value, field);
+    } else {
+        // Use the same checked conversions as the CLI. A direct get<uint8_t>()
+        // can narrow before we get a chance to detect overflow.
+        if (std::is_integral_v<T> ? value.is_number_integer() : value.is_number()) {
+            return number<T>(value.dump(), field);
+        }
+    }
+    throw CommandError("Wrong JSON type for " + std::string(field));
+}
+
+template<class S>
+Json document(const char* root, const S& settings) {
+    Json body = Json::object();
+    fields<S>([&](const char* name, auto member) { body[name] = encode(settings.*member); });
+    if constexpr (std::is_same_v<S, IRTools::ImageProcessing::RegistrationSettings>) {
+        auto& levels = body["levels"] = Json::array();
+        for (const auto& level : settings.levels) {
+            levels.push_back({{"voxel_size", encode(level.voxel_size)},
+                              {"correspondence_distance", encode(level.correspondence_distance)},
+                              {"max_iterations", level.max_iterations}});
+        }
+    } else {
+        body["invalid_value"] = settings.invalid_value;
+    }
+    return Json{{root, std::move(body)}};
+}
+
+inline Json readDocument(const std::filesystem::path& path) {
+    std::ifstream file(path, std::ios::binary);
+    if (!file) throw CommandError("Cannot open settings file: " + path.string());
+    return Json::parse(file); // Parse the entire document, including trailing input.
+}
+
+template<class S>
+void importSettings(const std::string& path, const char* root, S& live) {
+    try {
+        const Json doc = readDocument(path);
+        if (!doc.is_object() || doc.size() != 1 || !doc.contains(root) || !doc.at(root).is_object()) {
+            throw CommandError("Expected one JSON object named '" + std::string(root) + "'");
+        }
+
+        const Json& body = doc.at(root);
+        S next = live; // No changes reach the running application until all fields validate.
+        std::size_t expected = 1; // "levels" or "invalid_value" plus all the scalar members.
+        fields<S>([&](const char* name, auto member) {
+            using T = std::remove_cvref_t<decltype(next.*member)>;
+            next.*member = decode<T>(body.at(name), name);
+            ++expected;
+        });
+
+        if constexpr (std::is_same_v<S, IRTools::ImageProcessing::RegistrationSettings>) {
+            const auto& rows = body.at("levels");
+            if (!rows.is_array()) throw CommandError("levels must be an array");
+            next.levels.clear();
+            next.levels.reserve(rows.size());
+            for (const auto& row : rows) {
+                if (!row.is_object() || row.size() != 3) {
+                    throw CommandError("Each level must contain exactly three fields");
+                }
+                next.levels.push_back({
+                    decode<double>(row.at("voxel_size"), "voxel_size"),
+                    decode<double>(row.at("correspondence_distance"), "correspondence_distance"),
+                    decode<std::uint16_t>(row.at("max_iterations"), "max_iterations")
+                });
+            }
+        } else {
+            using T = std::remove_cv_t<decltype(next.invalid_value)>;
+            if (decode<T>(body.at("invalid_value"), "invalid_value") != live.invalid_value) {
+                throw CommandError("invalid_value differs from the device's read-only value");
+            }
+        }
+        if (body.size() != expected) throw CommandError("Unexpected settings field");
+        commit(live, std::move(next));
+    } catch (const Json::exception& e) {
+        throw CommandError("Invalid settings file '" + path + "': " + e.what());
+    }
+}
+
+// A failed write leaves any previous export intact. A private staging directory
+// in the same parent gives concurrent exports distinct temporary files.
+inline void writeDocument(const std::filesystem::path& path, const Json& doc) {
+    namespace fs = std::filesystem;
+    fs::path staging;
+    for (std::size_t i = 0; ; ++i) {
+        staging = path;
+        staging += ".export-" + std::to_string(i);
+        if (fs::create_directory(staging)) break;
+    }
+    const fs::path temp = staging / "settings.json";
+    std::error_code ignored;
+    try {
+        std::ofstream file(temp, std::ios::binary);
+        file << doc.dump(2) << '\n';
+        file.close();
+        if (!file) throw CommandError("Failed to write settings file: " + path.string());
+        fs::rename(temp, path);
+    } catch (...) {
+        fs::remove(temp, ignored);
+        fs::remove(staging, ignored);
+        throw;
+    }
+    fs::remove(staging, ignored);
+}
+
+inline void apply(const AddLevel& c, std::vector<IRTools::ImageProcessing::RegistrationLevelSettings>& levels) {
+    levels.push_back(c.level);
+    sortLevels(levels);
+}
+
+inline void apply(const DeleteLevel& c, std::vector<IRTools::ImageProcessing::RegistrationLevelSettings>& levels) {
+    checkIndex(c.index, levels);
+    levels.erase(levels.begin() + static_cast<std::ptrdiff_t>(c.index));
+}
+
+inline void apply(const ReplaceLevel& c, std::vector<IRTools::ImageProcessing::RegistrationLevelSettings>& levels) {
+    checkIndex(c.index, levels);
+    levels[c.index] = c.level;
+    sortLevels(levels);
+}
+
+inline void apply(const EditLevel& c, std::vector<IRTools::ImageProcessing::RegistrationLevelSettings>& levels) {
+    checkIndex(c.index, levels);
+    auto& level = levels[c.index];
+    switch (c.field) {
+    case LevelField::VoxelSize:
+        level.voxel_size = std::get<double>(c.value);
+        sortLevels(levels);
+        break;
+    case LevelField::CorrespondenceDistance:
+        level.correspondence_distance = std::get<double>(c.value);
+        break;
+    case LevelField::MaxIterations:
+        level.max_iterations = std::get<std::uint16_t>(c.value);
+        break;
+    }
+}
+
+// All paths (including both optional auxiliary paths) are available in request.
+// Replace each marked branch with your entry point when its signature is ready.
+inline void runRegistration(const Register& request,
+                            [[maybe_unused]] const IRTools::ImageProcessing::RegistrationSettings& settings,
+                            [[maybe_unused]] const IRTools::ImageProcessing::RegistrationLJS8HeightSettings& height_settings,
+                            [[maybe_unused]] const IRTools::ImageProcessing::RegistrationLJS8LuminanceSettings& luminance_settings) {
+    // request.auxiliary, when present, always describes the opposite modality.
+    if (request.scope == Scope::Single) {
+        if (request.mode == Mode::Height) {
+            // TODO: register a single height image.
+            throw CommandError("Single height registration is not connected");
+        }
+        // TODO: register a single luminance image.
+        throw CommandError("Single luminance registration is not connected");
+    }
+    if (request.mode == Mode::Height) {
+        // TODO: register a folder of height images.
+        throw CommandError("Folder height registration is not connected");
+    }
+    // TODO: register a folder of luminance images.
+    throw CommandError("Folder luminance registration is not connected");
+}
+
+inline constexpr std::string_view helpText = R"(exit
+help
+settings <mode> set <id> <value>
+settings <mode> reset
+settings <mode> display
+settings <mode> export <json_path>
+settings <mode> import <json_path>
+settings registration levels add <voxel_size>,<correspondence_distance>,<max_iterations>
+settings registration levels set <index> <voxel_size>,<correspondence_distance>,<max_iterations>
+settings registration levels set <index> <voxel_size|correspondence_distance|max_iterations> <value>
+settings registration levels delete <index>
+register single <height|luminance> <source> <reference> <output_file> [<aux_source> <aux_output>]
+register folder <height|luminance> <source_dir> <reference> <output_dir> [<aux_dir> <aux_output_dir>]
+
+Settings modes: registration, height, luminance. Use display to see field names and values.
+Level indices start at 0 in descending voxel_size order. Editing voxel_size may change an index.
+global_mode: RGM_OFF, RGM_ALWAYS, RGM_ON_FAILURE. interpolation_mode: RIM_LINEAR, RIM_NEAREST.
+Use null to clear robust_scale. The device invalid_value is read-only.
+Paths are single unquoted tokens. Auxiliary paths must be supplied together.
+)";
+
+template<class... F> struct Visitor : F... { using F::operator()...; };
+template<class... F> Visitor(F...) -> Visitor<F...>;
+
+} // namespace detail
+
+/**
+ * @brief Executes one parsed command against the caller's live settings objects.
+ * @return False for exit. True for a successfully completed command that keeps the CLI running.
+ * @throws CommandError for invalid data, an out-of-range index, or a registration stub.
+ * @throws std::filesystem::filesystem_error if an export filesystem operation fails.
+ */
+inline bool runCommand(const Command& command, IRTools::ImageProcessing::RegistrationSettings& settings,
+                       IRTools::ImageProcessing::RegistrationLJS8HeightSettings& height_settings,
+                       IRTools::ImageProcessing::RegistrationLJS8LuminanceSettings& luminance_settings,
+                       std::ostream& out = std::cout) {
+    // The same selection drives reset, display and JSON I/O.
+    const auto withMode = [&](Mode mode, auto operation) {
+        switch (mode) {
+        case Mode::Registration: operation("registration", settings, RegistrationDefaultSettings); break;
+        case Mode::Height: operation("height", height_settings, RegistrationHeightDefaultSettings); break;
+        case Mode::Luminance: operation("luminance", luminance_settings, RegistrationLuminanceDefaultSettings); break;
+        }
     };
 
-    return registerImage<RegistrationType::LJS8_HEIGHT>(source, reference, device_settings, settings);
+    bool keepRunning = true;
+    std::visit(detail::Visitor{
+        [&](Exit) { keepRunning = false; },
+        [&](Help) { out << detail::helpText; },
+        [&](const SetRegistration& c) { c.assign(settings); },
+        [&](const SetHeight& c) { c.assign(height_settings); },
+        [&](const SetLuminance& c) { c.assign(luminance_settings); },
+        [&](const AddLevel& c) { detail::apply(c, settings.levels); },
+        [&](const DeleteLevel& c) { detail::apply(c, settings.levels); },
+        [&](const ReplaceLevel& c) { detail::apply(c, settings.levels); },
+        [&](const EditLevel& c) { detail::apply(c, settings.levels); },
+        [&](Reset c) {
+            withMode(c.mode, [](const char*, auto& live, const auto& defaults) {
+                detail::commit(live, defaults);
+            });
+        },
+        [&](Display c) {
+            withMode(c.mode, [&](const char* key, const auto& live, const auto&) {
+                out << detail::document(key, live).dump(2) << '\n';
+            });
+        },
+        [&](const Export& c) {
+            withMode(c.mode, [&](const char* key, const auto& live, const auto&) {
+                detail::writeDocument(c.path, detail::document(key, live));
+            });
+        },
+        [&](const Import& c) {
+            withMode(c.mode, [&](const char* key, auto& live, const auto&) {
+                detail::importSettings(c.path, key, live);
+            });
+        },
+        [&](const Register& c) {
+            detail::runRegistration(c, settings, height_settings, luminance_settings);
+        }
+    }, command);
+    return keepRunning;
 }
 
-static bool checkBitmapIndex(const size_t i, const uint8_t* const bitmap) {
-    const size_t byte = i / 8;
-    const size_t bit = i % 8;
-
-    const uint8_t val = bitmap[byte] & (1u << bit);
-
-    return val > 0;
-}
-
-static void setBitmapIndex(const size_t i, const bool val, uint8_t* const bitmap) {
-    const size_t byte = i / 8;
-    const size_t bit = i % 8;
-
-    bitmap[byte] = val
-        ? bitmap[byte] | (1u << bit)
-        : bitmap[byte] & ~(1u << bit);
-}
-
+/*
 void testSingle(const std::string &reference) {
     struct HeightData {
         uint32_t width;
@@ -587,7 +721,7 @@ void testSingle(const std::string &reference) {
         IRTools::tiff::saveTiff16Bit(shifted_path, shifted.get(), reference_data.height, reference_data.width);
 
         // run registration using the shift as the source
-        const auto result = registerImage<RegistrationType::LJS8_HEIGHT>(shifted_path, reference, {}, settings);
+        const auto result = IRTools::ImageProcessing::registerImage<IRTools::ImageProcessing::RegistrationType::LJS8_HEIGHT>(shifted_path, reference, {}, settings);
 
         // ensure that the image dimensions match up
         if (bool width_mismatch = result.width != reference_data.width, height_mismatch = result.height != reference_data.height;
@@ -689,4 +823,36 @@ void testSingle(const std::string &reference) {
                   << std::setw(18) << max_rmse_unscaled << '\n';
 
     std::cout << "==================================================\n";
+}*/
+
+int main() {
+    IRTools::ImageProcessing::RegistrationSettings settings = RegistrationDefaultSettings;
+    IRTools::ImageProcessing::RegistrationLJS8HeightSettings height_settings = RegistrationHeightDefaultSettings;
+    IRTools::ImageProcessing::RegistrationLJS8LuminanceSettings luminance_settings = RegistrationLuminanceDefaultSettings;
+
+    std::cout << "Copyright (c) 2026 INSIGHT RAIL LLC. All rights reserved." << std::endl;
+    std::cout << "ImageProcessing>>";
+
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        try {
+            const auto tokens = generateTokens(line);
+            if (tokens.empty()) continue;
+
+            const auto command = parseCommand(tokens);
+            if (!runCommand(command, settings, height_settings, luminance_settings)) {
+                break;  // exit
+            }
+        } catch (const std::exception& e) {
+            std::cout << "Error: " << e.what() << '\n';
+        }
+
+        std::cout << "ImageProcessing>>";
+    }
+
+    return 0;
 }
+
+// todo: implement registration functionality for each command
+// todo: implement better help function
+// todo: implement display settings function

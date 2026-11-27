@@ -132,6 +132,7 @@ endif()
 
 find_package(TIFF REQUIRED)
 find_package(Eigen3 CONFIG REQUIRED)
+find_package(nlohmann_json CONFIG REQUIRED)
 
 file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp")
 file(GLOB_RECURSE HEADERS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/include/*.h")
@@ -148,6 +149,7 @@ target_link_libraries(registration_cli PRIVATE
         TIFF::TIFF
         Eigen3::Eigen
         Open3D::Open3D
+        nlohmann_json::nlohmann_json
 )
 
 if(MSVC)
