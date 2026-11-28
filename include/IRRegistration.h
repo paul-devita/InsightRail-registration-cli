@@ -69,13 +69,15 @@ namespace IRTools::ImageProcessing
         const std::string& source_path,
         const std::string& reference_path,
         const RegistrationLJS8LuminanceSettings& device_settings,
-        const RegistrationSettings& settings
+        const RegistrationSettings& settings,
+        const std::string& height_path=""
     ) {
         return detail::registerLJS8Luminance(
             source_path,
             reference_path,
             device_settings,
-            settings
+            settings,
+            height_path
         );
     }
     template <RegistrationType Type>

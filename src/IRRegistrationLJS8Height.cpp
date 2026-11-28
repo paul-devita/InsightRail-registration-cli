@@ -175,12 +175,12 @@ RegistrationLJS8HeightResult detail::registerLJS8Height(
 
     // result to be returned
     RegistrationLJS8HeightResult result{
-        .data = std::make_unique_for_overwrite<uint16_t[]>(size),
+        .data = std::make_unique<uint16_t[]>(size),
         .valid_map = registered.valid_map,
         .width = registered.width,
         .height = registered.height,
         .luminance_data = !luminance_path.empty()
-            ? std::make_optional(std::make_unique_for_overwrite<uint8_t[]>(size))
+            ? std::make_optional(std::make_unique<uint8_t[]>(size))
             : std::nullopt
     };
 

@@ -169,7 +169,7 @@ RegistrationLJS8LuminanceResult detail::registerLJS8Luminance(
         .width = registered.width,
         .height = registered.height,
         .height_data = !height_path.empty()
-            ? std::make_optional(std::make_unique_for_overwrite<uint16_t[]>(size))
+            ? std::make_optional(std::make_unique<uint16_t[]>(size))
             : std::nullopt,
         .valid_map = !height_path.empty()
             ? std::make_optional(registered.valid_map)

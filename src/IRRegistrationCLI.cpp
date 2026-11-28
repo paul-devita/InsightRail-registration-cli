@@ -529,18 +529,133 @@ inline void runRegistration(const Register& request,
     // request.auxiliary, when present, always describes the opposite modality.
     if (request.scope == Scope::Single) {
         if (request.mode == Mode::Height) {
-            // TODO: register a single height image.
-            throw CommandError("Single height registration is not connected");
+            // gather arguments for registration
+            const std::string& source_path = request.source;
+            const std::string& reference_path = request.reference;
+            const auto& device_settings = height_settings;
+            const std::string& luminance_path = request.auxiliary == std::nullopt
+                ? ""
+                : request.auxiliary.value().source;
+
+            // perform registration
+            const auto& registration_result = IRTools::ImageProcessing::registerImage<IRTools::ImageProcessing::RegistrationType::LJS8_HEIGHT>(
+                source_path,
+                reference_path,
+                device_settings,
+                settings,
+                luminance_path
+            );
+
+            // save the main output of registration
+            const std::string& main_save_path = request.output;
+            IRTools::tiff::saveTiff16Bit(
+                main_save_path,
+                registration_result.data.get(),
+                registration_result.height,
+                registration_result.width
+            );
+
+            // if the auxiliary input is valid, save it as well
+            if (request.auxiliary != std::nullopt) {
+                const std::string& aux_save_path = request.auxiliary.value().output;
+                IRTools::tiff::saveTiff8Bit(
+                    aux_save_path,
+                    registration_result.luminance_data->get(),
+                    registration_result.height,
+                    registration_result.width
+                );
+            }
         }
-        // TODO: register a single luminance image.
-        throw CommandError("Single luminance registration is not connected");
+        // Mode::Luminance
+        else {
+            // gather arguments for registration
+            const std::string& source_path = request.source;
+            const std::string& reference_path = request.reference;
+            const auto& device_settings = luminance_settings;
+            const std::string& luminance_path = request.auxiliary == std::nullopt
+                ? ""
+                : request.auxiliary.value().source;
+
+            // perform registration
+            const auto& registration_result = IRTools::ImageProcessing::registerImage<IRTools::ImageProcessing::RegistrationType::LJS8_LUMINANCE>(
+                source_path,
+                reference_path,
+                device_settings,
+                settings,
+                luminance_path
+            );
+
+            // save the main output of registration
+            const std::string& main_save_path = request.output;
+            // 8-bit tiff for luminance
+            IRTools::tiff::saveTiff8Bit(
+                main_save_path,
+                registration_result.data.get(),
+                registration_result.height,
+                registration_result.width
+            );
+
+            // if the auxiliary input is valid, save it as well
+            if (request.auxiliary != std::nullopt) {
+                const std::string& aux_save_path = request.auxiliary.value().output;
+                // 16-bit tiff for height
+                IRTools::tiff::saveTiff16Bit(
+                    aux_save_path,
+                    registration_result.height_data->get(),
+                    registration_result.height,
+                    registration_result.width
+                );
+            }
+        }
     }
-    if (request.mode == Mode::Height) {
-        // TODO: register a folder of height images.
-        throw CommandError("Folder height registration is not connected");
+    // register folder functionality
+    else {
+        if (request.mode == Mode::Height) {
+            const std::string& reference_path = request.reference;
+            const std::string& folder_path = request.source;
+            const auto& device_settings = height_settings;
+            const std::string& output_folder = request.output;
+            const std::string& luminance_folder = request.auxiliary == std::nullopt
+                ? ""
+                : request.auxiliary.value().source;
+            const std::string& luminance_output_folder = request.auxiliary == std::nullopt
+                ? ""
+                : request.auxiliary.value().output;
+
+            IRTools::ImageProcessing::registerFolder<IRTools::ImageProcessing::RegistrationType::LJS8_HEIGHT>(
+                reference_path,
+                folder_path,
+                device_settings,
+                settings,
+                output_folder,
+                luminance_folder,
+                luminance_output_folder
+            );
+        }
+        // Mode::Luminance
+        else {
+            const std::string& reference_path = request.reference;
+            const std::string& folder_path = request.source;
+            const auto& device_settings = luminance_settings;
+            const std::string& output_folder = request.output;
+            const std::string& height_folder = request.auxiliary == std::nullopt
+                ? ""
+                : request.auxiliary.value().source;
+            const std::string& height_output_folder = request.auxiliary == std::nullopt
+                ? ""
+                : request.auxiliary.value().output;
+
+            IRTools::ImageProcessing::registerFolder<IRTools::ImageProcessing::RegistrationType::LJS8_LUMINANCE>(
+                reference_path,
+                folder_path,
+                device_settings,
+                settings,
+                output_folder,
+                height_folder,
+                height_output_folder
+            );
+        }
     }
-    // TODO: register a folder of luminance images.
-    throw CommandError("Folder luminance registration is not connected");
 }
 
 inline constexpr std::string_view helpText = R"(exit
@@ -852,7 +967,3 @@ int main() {
 
     return 0;
 }
-
-// todo: implement registration functionality for each command
-// todo: implement better help function
-// todo: implement display settings function
