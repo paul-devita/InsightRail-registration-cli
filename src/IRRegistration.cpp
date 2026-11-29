@@ -322,17 +322,27 @@ static RegistrationVoxelLevels generateVoxelLevels(const std::vector<Registratio
 
     // function for a thread to execute, updates the ith element in either levels list
     const auto processLevel = [](std::vector<PointCloudSP>& dest, const size_t i, const float voxel, const float radius_factor, const detail::PointCloud& original_cloud,
-        const uint32_t neighbors, const bool is_ref) -> void {
+        const uint32_t neighbors, const bool is_ref, bool& success) -> void {
         DEBUG_LOG("REG: estimating normals for " << (is_ref ? "reference" : "source") << " level " << i << " at voxel scale " << voxel);
 
-        // calculate the downsampled point cloud
-        const PointCloudSP downsampled = original_cloud.VoxelDownSample(voxel);
+        try {
+            // calculate the downsampled point cloud
+            const PointCloudSP downsampled = original_cloud.VoxelDownSample(voxel);
 
-        // estimate the normals for the downsampled point cloud
-        downsampled->EstimateNormals(KDSearchParam(voxel * radius_factor, static_cast<int>(neighbors)), true);
+            // estimate the normals for the downsampled point cloud
+            downsampled->EstimateNormals(KDSearchParam(voxel * radius_factor, static_cast<int>(neighbors)), true);
 
-        // set the designated index in the list to be the updated point cloud
-        dest.at(i) = downsampled;
+            // set the designated index in the list to be the updated point cloud
+            dest.at(i) = downsampled;
+        }
+        // if anything fails, catch gracefully instead of causing an std::terminate call
+        catch (...) {
+            success = false;
+            return;
+        }
+
+        // set success to true to indicate that the process completed
+        success = true;
     };
 
     // for each voxel size, generate a point cloud and add it to the list, in order
@@ -343,15 +353,33 @@ static RegistrationVoxelLevels generateVoxelLevels(const std::vector<Registratio
         // the voxel size at this level
         const double voxel = settings.levels.at(i).voxel_size;
 
+        bool source_success, reference_success;
+
         // spawn thread for processing the source point cloud at the current voxel level
         DEBUG_LOG("REG: spawning thread to process source level " << i << " with voxel scale " << voxel);
         std::thread source_thread(
-            processLevel,std::ref(result.source_levels), i, voxel, settings.normal_radius_factor, std::cref(source_pc), MAX_NN_NORMALS, false
+            processLevel,
+            std::ref(result.source_levels),
+            i,
+            voxel,
+            settings.normal_radius_factor,
+            std::cref(source_pc),
+            MAX_NN_NORMALS,
+            false,
+            std::ref(source_success)
         );
         // spawn thread for processing the reference point cloud at the current voxel level
-        DEBUG_LOG("REG: spawning thread to process refernce level " << i << " with voxel scale " << voxel);
+        DEBUG_LOG("REG: spawning thread to process reference level " << i << " with voxel scale " << voxel);
         std::thread reference_thread(
-            processLevel,std::ref(result.reference_levels), i, voxel, settings.normal_radius_factor, std::cref(reference_pc), MAX_NN_NORMALS, true
+            processLevel,
+            std::ref(result.reference_levels),
+            i,
+            voxel,
+            settings.normal_radius_factor,
+            std::cref(reference_pc),
+            MAX_NN_NORMALS,
+            true,
+            std::ref(reference_success)
         );
 
         // join the worker threads
@@ -360,6 +388,13 @@ static RegistrationVoxelLevels generateVoxelLevels(const std::vector<Registratio
         if (reference_thread.joinable())
             reference_thread.join();
         DEBUG_LOG("REG: joined threads for level " << i);
+
+        if (!source_success) {
+            throw RegistrationDownsamplingError("DOWNSAMPLE: failed to downsample source for level " + std::to_string(i));
+        }
+        if (!reference_success) {
+            throw RegistrationDownsamplingError("DOWNSAMPLE: failed to downsample reference for level " + std::to_string(i));
+        }
     }
 
     return result;
