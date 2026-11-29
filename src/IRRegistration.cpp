@@ -894,8 +894,8 @@ static detail::RegistrationResult regridData(detail::PointCloud& source, const M
     // reconstruct original grid and bitmap
     for (const Eigen::Vector3d& p : source.points_) {
         // get the x, y, z, and index into the grid
-        const size_t x = std::llround(p.x() / grid_spec.x_pixel_spacing);
-        const size_t y = std::llround(p.y() / grid_spec.y_pixel_spacing);
+        const auto x = static_cast<size_t>(p.x() / grid_spec.x_pixel_spacing);
+        const auto y = static_cast<size_t>(p.y() / grid_spec.y_pixel_spacing);
         const double& z = p.z();
         const size_t i = y * width + x;
 
@@ -913,14 +913,14 @@ static detail::RegistrationResult regridData(detail::PointCloud& source, const M
         }
 
         // ensure that the point is unique
-        if (source_bitmap[i] == true) {
+        if (source_bitmap.check(i)) {
             throw RegistrationRegridError("REGRID: duplicate coordinate in point cloud");
         }
 
         // save the z value into that position in the grid
         source_grid[i] = z;
         // set the bitmap value
-        source_bitmap[i] = true;
+        source_bitmap.set(i);
     }
     DEBUG_LOG("REGRID: reconstructed source grid and bitmap from original height data");
 

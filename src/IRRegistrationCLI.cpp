@@ -201,8 +201,6 @@ inline void checkIndex(std::size_t index, const std::vector<IRTools::ImageProces
 template<class S, class F>
 void fields(F&& f) {
     if constexpr (std::is_same_v<S, IRTools::ImageProcessing::RegistrationSettings>) {
-        f("x_pixel_size", &S::x_pixel_size);
-        f("y_pixel_size", &S::y_pixel_size);
         f("relative_fitness", &S::relative_fitness);
         f("relative_rmse", &S::relative_rmse);
         f("normal_radius_factor", &S::normal_radius_factor);
@@ -237,7 +235,7 @@ void fields(F&& f) {
 // and JSON, so an exported spelling is always accepted on import.
 template<class E> struct EnumChoice { std::string_view name; E value; };
 inline constexpr EnumChoice<IRTools::ImageProcessing::RegistrationGlobalMode> globalModes[] = {
-    {"RGM_OFF", IRTools::ImageProcessing::RGM_OFF}, {"RGM_ALWAYS", IRTools::ImageProcessing::RGM_ALWAYS}, {"RGM_ON_FAILURE", IRTools::ImageProcessing::RGM_ON_FAILURE}
+    {"OFF", IRTools::ImageProcessing::RGM_OFF}, {"ALWAYS", IRTools::ImageProcessing::RGM_ALWAYS}, {"ON_FAILURE", IRTools::ImageProcessing::RGM_ON_FAILURE}
 };
 inline constexpr EnumChoice<IRTools::ImageProcessing::RegistrationInterpolationMode> interpolationModes[] = {
     {"RIM_LINEAR", IRTools::ImageProcessing::RIM_LINEAR}, {"RIM_NEAREST", IRTools::ImageProcessing::RIM_NEAREST}

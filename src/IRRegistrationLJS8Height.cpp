@@ -77,9 +77,8 @@ static void verifyLjs8HeightSettings(const RegistrationLJS8HeightSettings& ds) {
         throw RegistrationLJS8DataError("invalid tiff image dimensions");
 
     // allocate space for each point in the cloud
-    PointCloud& pc = result.cloud;
     try {
-        pc.points_.resize(width * height);
+        result.cloud.points_.reserve(width * height);
     }
     catch (const std::exception& e) {
         throw RegistrationLJS8DataError("error allocating point cloud data: " + std::string(e.what()));
@@ -89,17 +88,14 @@ static void verifyLjs8HeightSettings(const RegistrationLJS8HeightSettings& ds) {
     for (uint32_t c = 0; c < height; c++) {
         for (uint32_t r = 0; r < width; r++) {
             // get index
-            const size_t i =  c * width + r;
+            const size_t i = c * width + r;
 
             // get the floating-point value of the height in mm
             const uint16_t raw_data = data[i];
 
-            if (raw_data != 0) {
-                const double X_PIXEL_SPACING_MM = settings.x_raw_pixel_spacing; // pixel spacing in um
-                const double Y_PIXEL_SPACING_MM = settings.y_raw_pixel_spacing; // pixel spacing in um
-
-                const double x_spacing = X_PIXEL_SPACING_MM * settings.lx_skip * settings.ux_skip; // unit length of image pixels along x-axis
-                const double y_spacing = Y_PIXEL_SPACING_MM * settings.ly_skip * settings.uy_skip; // unit length of image pixels along y-axis
+            if (raw_data != settings.invalid_value) {
+                const double x_spacing = settings.x_raw_pixel_spacing * settings.lx_skip * settings.ux_skip; // unit length of image pixels along x-axis
+                const double y_spacing = settings.y_raw_pixel_spacing * settings.ly_skip * settings.uy_skip; // unit length of image pixels along y-axis
 
                 const double x = r * x_spacing; // get um value for x coordinate, accounting for laser and user skipping
                 const double y = c * y_spacing; // get um value for y coordinate, accounting for laser and user skipping
@@ -109,12 +105,13 @@ static void verifyLjs8HeightSettings(const RegistrationLJS8HeightSettings& ds) {
                 const Eigen::Vector3d p = { x, y, z };
 
                 // insert it into the list of points
-                pc.points_.at(i) = p;
+                result.cloud.points_.push_back(p);
             }
         }
     }
 
-    result.cloud = pc;
+    // shrink the buffer to fit
+    result.cloud.points_.shrink_to_fit();
 
     // return the point cloud
     return result;
@@ -155,11 +152,6 @@ RegistrationLJS8HeightResult detail::registerLJS8Height(
         throw RegistrationInputError("invalid zero pixel spacing");
     }
 
-    // update the settings pixel spacing to match
-    RegistrationSettings active_settings = settings;
-    active_settings.x_pixel_size = grid_spec.x_pixel_spacing;
-    active_settings.y_pixel_size = grid_spec.y_pixel_spacing;
-
     // ensure there is a minimum number of points in either cloud
     if (source_cloud.points_.size() < settings.min_point_count || reference_cloud.points_.size() < settings.min_point_count) {
         throw RegistrationInputError("point cloud size does not meet minimum count");
@@ -168,7 +160,7 @@ RegistrationLJS8HeightResult detail::registerLJS8Height(
     // perform registration using source and reference point clouds
     const bool save_regrid_coords = !luminance_path.empty();
 
-    const RegistrationResult registered = registerSingleCloud(source_cloud, reference_cloud, grid_spec, active_settings, save_regrid_coords);
+    const RegistrationResult registered = registerSingleCloud(source_cloud, reference_cloud, grid_spec, settings, save_regrid_coords);
 
     // overall size of the resulting buffers
     const size_t size = registered.width * registered.height;

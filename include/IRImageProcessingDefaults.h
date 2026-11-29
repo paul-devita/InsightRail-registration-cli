@@ -26,9 +26,6 @@ constexpr IRTools::ImageProcessing::RegistrationLJS8LuminanceSettings Registrati
 };
 
 const IRTools::ImageProcessing::RegistrationSettings RegistrationDefaultSettings = {
-    .x_pixel_size = 50,
-    .y_pixel_size = 50,
-
     .levels = {
         {.voxel_size = 200, .correspondence_distance = 400, .max_iterations = 50 },
         { .voxel_size = 100, .correspondence_distance = 200, .max_iterations = 40 },
@@ -45,9 +42,9 @@ const IRTools::ImageProcessing::RegistrationSettings RegistrationDefaultSettings
     .random_seed = 0,
     .min_fitness = 0.8,
     .max_plane_rmse = 15.0,
-    .max_center_shift = 10000000, // altered to appease testing
+    .max_center_shift = 500.0,
     .max_rotation_deg = 1.0,
-    .min_constraint_ratio = 1e-15, // altered to appease testing
+    .min_constraint_ratio = 1e-10,
     .global_mode = IRTools::ImageProcessing::RGM_OFF
 };
 

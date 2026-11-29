@@ -63,8 +63,6 @@ namespace IRTools::ImageProcessing {
     };
 
     struct RegistrationSettings {
-        double x_pixel_size; // overwritten by device settings
-        double y_pixel_size; // overwritten by device settings
         std::vector<RegistrationLevelSettings> levels; // leave empty for no downsampling/levels
         float relative_fitness;
         float relative_rmse;

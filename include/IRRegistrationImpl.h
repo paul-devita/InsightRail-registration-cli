@@ -6,7 +6,7 @@
 #include <Eigen/Core>
 
 #include <string>
-#include <concepts>
+#include <filesystem>
 
 #define IRTOOLS_IP_VERIFY_FINITE(v, e) do { if (!std::isfinite(v)) throw e("invalid value: "#v" is non-finite"); } while(false)
 #define IRTOOLS_IP_VERIFY_NAN(v, e) do { if (std::isnan(v)) throw e("invalid value: "#v" is nan"); } while(false)

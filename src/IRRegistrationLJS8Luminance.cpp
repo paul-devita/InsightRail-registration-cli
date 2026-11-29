@@ -145,11 +145,6 @@ RegistrationLJS8LuminanceResult detail::registerLJS8Luminance(
         throw RegistrationInputError("invalid zero pixel spacing");
     }
 
-    // update the settings pixel spacing to match
-    RegistrationSettings active_settings = settings;
-    active_settings.x_pixel_size = grid_spec.x_pixel_spacing;
-    active_settings.y_pixel_size = grid_spec.y_pixel_spacing;
-
     // ensure there is a minimum number of points in either cloud
     if (source_cloud.points_.size() < settings.min_point_count || reference_cloud.points_.size() < settings.min_point_count) {
         throw RegistrationInputError("point cloud size does not meet minimum count");
@@ -158,7 +153,7 @@ RegistrationLJS8LuminanceResult detail::registerLJS8Luminance(
     // perform registration using source and reference point clouds
     const bool save_regrid_coords = !height_path.empty();
 
-    const RegistrationResult registered = registerSingleCloud(source_cloud, reference_cloud, grid_spec, active_settings, save_regrid_coords);
+    const RegistrationResult registered = registerSingleCloud(source_cloud, reference_cloud, grid_spec, settings, save_regrid_coords);
 
     // overall size of the resulting buffers
     const size_t size = registered.width * registered.height;
