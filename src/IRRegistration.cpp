@@ -45,34 +45,52 @@ namespace {
 static void verifyRegistrationSettings(const RegistrationSettings& settings);
 
 /**
- * @brief Builds downsampled source and reference point clouds for each voxel level.
+ * @brief Generates voxel-downsampled source and reference point clouds
+ *        with estimated normals for multi-scale registration.
  *
- * For each entry in @p settings.levels, downsamples both input clouds and
- * estimates normals using a search radius of
- * @c voxel_size * settings.normal_radius_factor and at most 30 neighbors.
- * The source and reference clouds for each level are processed in separate
- * threads.
+ * @details Generates a pair of downsampled point clouds for each
+ *          configured registration level using its specified voxel size.
+ *          Surface normals are estimated for each downsampled point cloud
+ *          using a hybrid nearest-neighbor search, with a search radius
+ *          proportional to the voxel size and a maximum of 30 neighbors.
  *
- * @param[in] levels Currently unused; voxel sizes are read from
- * @p settings.levels.
- * @param[in] source_pc Original source point cloud.
- * @param[in] reference_pc Original reference point cloud.
- * @param[in] settings Registration settings that specify the voxel levels and
- * normal search radius factor.
+ *          Source and reference point cloud processing is performed
+ *          concurrently using separate worker threads at each voxel
+ *          level. Both threads are joined before proceeding to the next
+ *          level, and their success flags are checked to ensure that
+ *          processing completed successfully.
  *
- * @return Source and reference point clouds at each voxel level, in the order
- * specified by @p settings.levels.
+ *          The generated point clouds are stored as shared pointers to
+ *          avoid unnecessary copying of point cloud data. The ordering
+ *          of the generated point clouds corresponds to the ordering of
+ *          the configured registration levels.
  *
- * @throws RegistrationDownsamplingError If resizing either output vector
- * throws a @c std::exception.
- * @throws std::system_error If starting the first worker thread fails.
+ * @param[in] source_pc Original source point cloud to be downsampled.
+ * @param[in] reference_pc Original reference point cloud to be downsampled.
+ * @param[in] settings Registration settings specifying the voxel size
+ *                     at each registration level and the radius factor
+ *                     used during normal estimation.
  *
- * @warning An exception inside a worker thread currently calls
- * @c std::terminate rather than propagating to the caller. Failure to start
- * the second thread can also call @c std::terminate because the first thread
- * remains joinable during stack unwinding.
+ * @return RegistrationVoxelLevels containing corresponding vectors of
+ *         downsampled source and reference point clouds with estimated
+ *         surface normals.
+ *
+ * @throws RegistrationDownsamplingError If allocation of the voxel level
+ *         vectors fails, or if voxel downsampling or normal estimation
+ *         fails for either point cloud at any registration level.
+ * @throws std::system_error If worker thread creation or joining fails,
+ *         provided the exception can propagate safely.
+ *
+ * @pre All configured voxel sizes must be positive.
+ * @pre The normal radius factor must be positive.
+ *
+ * @note The original source and reference point clouds are not modified.
+ * @note The normal estimation search radius is calculated as the product
+ *       of the current voxel size and settings.normal_radius_factor.
+ * @note Registration levels are processed sequentially, while source
+ *       and reference processing within each level occurs concurrently.
  */
-[[nodiscard]] static RegistrationVoxelLevels generateVoxelLevels(const std::vector<RegistrationLevelSettings>& levels, const detail::PointCloud& source_pc, const detail::PointCloud& reference_pc, const RegistrationSettings& settings);
+[[nodiscard]] static RegistrationVoxelLevels generateVoxelLevels(const detail::PointCloud& source_pc, const detail::PointCloud& reference_pc, const RegistrationSettings& settings);
 
 /**
  * @brief Utilizes Iterative Closest Point (ICP) to align two point clouds. Iterates from smaller, more downsampled point
@@ -153,10 +171,72 @@ static void checkIcpTransform(const Mat4d& transform, const PointCloudSP& source
  */
 [[nodiscard]] static double pointCloudMedian(open3d::geometry::PointCloud& pc);
 
+/**
+ * @brief Regrids a source height point cloud into a registered, regularly
+ *        spaced height grid using the provided transformation matrix.
+ *
+ * @details Reconstructs the original source height grid and its validity
+ *          bitmap from the source point cloud. Each destination grid
+ *          coordinate is then inversely mapped into the source coordinate
+ *          space using an iterative height estimation procedure that
+ *          accounts for the contribution of the source height to the
+ *          transformed XY coordinates.
+ *
+ *          The source point cloud's median height is used as the initial
+ *          height estimate and as the fallback value during bilinear
+ *          interpolation. Iteration continues until the estimated source
+ *          coordinates converge within a specified pixel-space tolerance
+ *          or the maximum number of iterations is reached.
+ *
+ *          A destination pixel is considered valid only if its estimated
+ *          source coordinates are within the source grid, the interpolation
+ *          has sufficient valid source pixel support, and the iterative
+ *          estimation has converged. Valid sampled heights are transformed
+ *          into the destination coordinate space and stored in the result.
+ *
+ *          Optionally, the corresponding physical source XY coordinates
+ *          are retained for each valid destination pixel, allowing
+ *          auxiliary data associated with the source grid to be regridded
+ *          using the same coordinate mapping.
+ *
+ * @param[in,out] source Source height point cloud to be regridded. The
+ *                       ordering of its points may be modified during
+ *                       median height calculation.
+ * @param[in] transform 4x4 transformation matrix mapping the source
+ *                      coordinate space into the destination coordinate
+ *                      space.
+ * @param[in] grid_spec Grid specification defining the dimensions and
+ *                      physical pixel spacing of both the reconstructed
+ *                      source grid and the destination grid.
+ * @param[in] save_regrid_coords Whether to allocate and retain the physical
+ *                               source XY coordinates corresponding to
+ *                               each valid destination pixel.
+ *
+ * @return RegistrationResult containing the registered height buffer,
+ *         validity bitmap, grid dimensions, and optionally the source
+ *         regridding coordinates.
+ *
+ * @throws RegistrationRegridError If allocation of the required buffers
+ *         fails, a source coordinate lies outside the specified grid,
+ *         duplicate source grid coordinates are encountered, or the XY
+ *         component of the rotation matrix is singular or nearly singular.
+ *
+ * @pre The source point cloud must be non-empty.
+ * @pre The grid dimensions and pixel spacings must be positive.
+ * @pre The source points must correspond to unique coordinates within
+ *      the specified source grid.
+ *
+ * @note Regridding coordinates are stored in physical units rather than
+ *       fractional pixel indices.
+ * @note Height values and regridding coordinates must only be used at
+ *       indices marked as valid in the returned validity bitmap.
+ * @note Failure to converge for an individual destination pixel does not
+ *       result in an exception; the pixel is instead left invalid.
+ *
+ * @see pointCloudMedian
+ * @see bilinearInterpolation
+ */
 [[nodiscard]] static detail::RegistrationResult regridData(detail::PointCloud& source, const Mat4d& transform, const detail::RegistrationGridSpec& grid_spec, bool save_regrid_coords);
-
-// todo: register off of either height or luminance, when registering one, the other is optionally available as well to register using the generated transform
-// todo: accept save path for register folder function
 
 detail::RegistrationResult detail::registerSingleCloud(
     PointCloud &source_pc,
@@ -169,7 +249,7 @@ detail::RegistrationResult detail::registerSingleCloud(
     verifyRegistrationSettings(settings);
 
     // generate the downsampled levels
-    const auto [source_levels, reference_levels] = generateVoxelLevels(settings.levels, source_pc, reference_pc, settings);
+    const auto [source_levels, reference_levels] = generateVoxelLevels(source_pc, reference_pc, settings);
 
     // generate transformation matrix
     Mat4d transform;
@@ -304,7 +384,7 @@ static void verifyRegistrationSettings(const RegistrationSettings& settings) {
         throw RegistrationSettingsError("invalid interpolation mode");
 }
 
-static RegistrationVoxelLevels generateVoxelLevels(const std::vector<RegistrationLevelSettings>& levels, const detail::PointCloud& source_pc, const detail::PointCloud& reference_pc, const RegistrationSettings& settings) {
+static RegistrationVoxelLevels generateVoxelLevels(const detail::PointCloud& source_pc, const detail::PointCloud& reference_pc, const RegistrationSettings& settings) {
     // must be a vector of shared_ptr, prevents unnecessary copying of point cloud data
     RegistrationVoxelLevels result;
 
@@ -357,7 +437,7 @@ static RegistrationVoxelLevels generateVoxelLevels(const std::vector<Registratio
 
         // spawn thread for processing the source point cloud at the current voxel level
         DEBUG_LOG("REG: spawning thread to process source level " << i << " with voxel scale " << voxel);
-        std::thread source_thread(
+        std::jthread source_thread( // use jthread since they join on destruction
             processLevel,
             std::ref(result.source_levels),
             i,
@@ -370,7 +450,7 @@ static RegistrationVoxelLevels generateVoxelLevels(const std::vector<Registratio
         );
         // spawn thread for processing the reference point cloud at the current voxel level
         DEBUG_LOG("REG: spawning thread to process reference level " << i << " with voxel scale " << voxel);
-        std::thread reference_thread(
+        std::jthread reference_thread(
             processLevel,
             std::ref(result.reference_levels),
             i,
@@ -929,23 +1009,28 @@ static detail::RegistrationResult regridData(detail::PointCloud& source, const M
     // reconstruct original grid and bitmap
     for (const Eigen::Vector3d& p : source.points_) {
         // get the x, y, z, and index into the grid
-        const auto x = static_cast<size_t>(p.x() / grid_spec.x_pixel_spacing);
-        const auto y = static_cast<size_t>(p.y() / grid_spec.y_pixel_spacing);
+        const double x = p.x() / grid_spec.x_pixel_spacing;
+        const double y = p.y() / grid_spec.y_pixel_spacing;
         const double& z = p.z();
-        const size_t i = y * width + x;
 
         // ensure that the values are within the grid
-        if (x < 0 || y < 0 ||
-            x >= static_cast<size_t>(width) ||
-            y >= static_cast<size_t>(height))
+        if (x < 0.0 ||
+            y < 0.0 ||
+            x >= static_cast<double>(width) ||
+            y >= static_cast<double>(height))
         {
-            const std::string msg = x >= width
-                ? (y >= height
+            const std::string msg = x >= static_cast<double>(width)
+                ? (y >= static_cast<double>(height)
                     ? "REGRID: x and y coordinates out of grid"
                     : "REGRID: y coordinate out of grid")
                 : "REGRID: x coordinate out of grid";
             throw RegistrationRegridError(msg);
         }
+
+        // get the index in the grid
+        const size_t x_grid = std::llround(x);
+        const size_t y_grid = std::llround(y);
+        const size_t i = y_grid * width + x_grid;
 
         // ensure that the point is unique
         if (source_bitmap.check(i)) {
