@@ -1,0 +1,96 @@
+// Copyright (c) 2026 INSIGHT RAIL LLC. All rights reserved.
+#pragma once
+
+#include <CrownLineTypes.hpp>
+
+#include <vector>
+#include <optional>
+#include <span>
+
+namespace CrownLine::detail {
+    /**
+     * @brief Collapse the map along the rail by taking a finite-only median in each column.
+     * @param map Valid calibrated map.
+     * @return One height per transverse column; NaN if that whole column is missing.
+     */
+    [[nodiscard]] std::vector<double> representativeProfile(const HeightMapView& map);
+
+    /**
+     * @brief Fit z = a*y*y + b*y + c by ordinary least squares followed by Huber IRLS.
+     * @param samples Finite transverse samples selected by the caller, in mm.
+     * @param settings Huber threshold, iteration cap and relative coefficient tolerance.
+     * @return Last finite full-rank fit with unweighted quality metrics; std::nullopt if
+     *         there are fewer than three distinct positions or a required solve fails.
+     *         At the iteration cap, use the last successful update.
+     */
+    [[nodiscard]] std::optional<QuadraticFit> fitQuadratic(std::span<const PointYZ> samples,
+                                                          const Settings& settings);
+
+    /**
+     * @brief Refine the highest representative sample to a global subpixel crown.
+     * @param representative_mm Column-median heights, with missing columns marked nonfinite.
+     * @param dy_mm Positive centered-grid spacing in mm.
+     * @param settings Global half-width and fitting parameters.
+     * @return No crown for an all-missing signature; otherwise a valid in-AOI vertex
+     *         or the discrete peak. Global R-squared is diagnostic only.
+     */
+    [[nodiscard]] std::optional<GlobalCrown> locateGlobalCrown(std::span<const double> representative_mm,
+                                                              double dy_mm, const Settings& settings);
+
+    /**
+     * @brief Fit one transverse row and apply all local acceptance gates in section 5.3.
+     * @param row_mm Contiguous transverse row in calibrated mm.
+     * @param dy_mm Positive centered-grid spacing in mm.
+     * @param global_y_mm Same global fitting center for every row.
+     * @param settings Local half-width, sample-count, curvature/quality and deviation rules;
+     *        the near-flat curvature cutoff is the fixed value in section 4.5.
+     * @return Finite sample count, fit if solved, and vertex only when accepted.
+     */
+    [[nodiscard]] LocalCrown locateLocalCrown(std::span<const double> row_mm, double dy_mm,
+                                             double global_y_mm, const Settings& settings);
+
+    /**
+     * @brief Convert accepted local positions to a continuous, bounded path.
+     * @param local Raw row results in longitudinal order.
+     * @param dx_mm Positive row spacing in mm.
+     * @param global_y_mm Global fallback and center of the lateral bounds.
+     * @param settings Following flag, smoothing length and maximum local deviation.
+     * @return One finite position per row after median filtering, gap filling and clipping;
+     *         constant global_y_mm if following is off or fewer than two rows were accepted.
+     */
+    [[nodiscard]] std::vector<double> smoothTrajectory(std::span<const LocalCrown> local, double dx_mm,
+                                                      double global_y_mm, const Settings& settings);
+
+    /**
+     * @brief Evaluate a stored trajectory on target longitudinal stations by linear interpolation.
+     * @param path Finite positions on the source x grid beginning at x = 0.
+     * @param rows Number of target stations beginning at the same x origin.
+     * @param dx_mm Positive target longitudinal spacing.
+     * @return A position for each target station, including the original endpoints.
+     * @throws std::invalid_argument For malformed paths or incompatible physical extents.
+     */
+    [[nodiscard]] std::vector<double> resamplePath(PathView path, std::size_t rows, double dx_mm);
+
+    /**
+     * @brief Estimate the single transverse correction from overlapping signature correlations.
+     * @param reference_mm Raw reference column medians.
+     * @param current_mm Raw current column medians on the same transverse grid.
+     * @param dy_mm Positive transverse spacing in mm.
+     * @param settings Nominal search range and minimum acceptable Pearson correlation.
+     * @return Signed correction and best integer-lag score; undefined or weak correlation
+     *         yields zero correction. A boundary maximum retains its integer lag.
+     */
+    [[nodiscard]] RigidShift estimateShift(std::span<const double> reference_mm,
+                                           std::span<const double> current_mm, double dy_mm,
+                                           const Settings& settings);
+
+    /**
+     * @brief Check original coverage, fill longitudinal gaps, then replace isolated spikes.
+     * @param[in,out] profile elevation_mm enters as raw selected elevations. Set original_valid_fraction
+     *        before modifying samples. Clear elevation_mm on rejection; preserve band_median_mm.
+     * @param dx_mm Positive longitudinal spacing used for the Hampel window.
+     * @param settings Minimum coverage, Hampel window length and robust threshold.
+     */
+    void cleanProfile(Profile& profile, double dx_mm, const Settings& settings);
+
+}
