@@ -41,11 +41,11 @@ namespace CrownLine::detail {
 
     /**
      * @brief Fit one transverse row and apply all local acceptance gates in section 5.3.
-     * @param transverse_station_mm Contiguous transverse station in calibrated mm.
+     * @param transverse_station_mm Contiguous transverse station (hold y constant, vary x) in calibrated mm.
      * @param dy_mm Positive centered-grid spacing in mm.
      * @param global_y_mm Same global fitting center for every row.
-     * @param settings Local half-width, sample-count, curvature/quality and deviation rules;
-     *        the near-flat curvature cutoff is the fixed value in section 4.5.
+     * @param settings Local half-width, sample-count, curvature/quality, deviation rules
+     *        and the near-flat curvature cutoff.
      * @return Finite sample count, fit if solved, and vertex only when accepted.
      */
     [[nodiscard]] LocalCrown locateLocalCrown(std::span<const double> transverse_station_mm, double dy_mm,

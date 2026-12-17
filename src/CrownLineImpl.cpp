@@ -303,7 +303,7 @@ GlobalCrown detail::locateGlobalCrown(
     // apply fallback rules if applicable
     if (quadratic_fit == std::nullopt ||
         quadratic_fit.value().a >= 0.0 ||
-        std::abs(quadratic_fit.value().a) <= settings.leading_fit_coefficient_threshold) { // todo: add AOI extent check
+        std::abs(quadratic_fit.value().a) <= settings.near_flat_curvature_cutoff) { // todo: add AOI extent check
         const double center_index = (static_cast<double>(representative_mm.size()) - 1.0) / 2.0;
         const double y_mm = (static_cast<double>(j_0) - center_index) * dy_mm;
         peak = {.y_mm = y_mm, .z_mm = max_z};
@@ -327,7 +327,7 @@ GlobalCrown detail::locateGlobalCrown(
 }
 
 LocalCrown detail::locateLocalCrown(
-    std::span<const double> transverse_station_mm,
+    const std::span<const double> transverse_station_mm,
     const double dy_mm,
     const double global_y_mm,
     const Settings& settings
@@ -347,7 +347,7 @@ LocalCrown detail::locateLocalCrown(
                 samples.push_back({.y_mm = y_mm, .z_mm = z});
     }
 
-    // if we do not find the required amount of samples, report the amount we found and return
+    // CRITERION 1: if we do not find the required amount of samples, report the amount we found and return
     if (samples.size() <= settings.min_fit_samples)
         return {
             .valid_samples = samples.size(),
@@ -362,8 +362,80 @@ LocalCrown detail::locateLocalCrown(
     }
     catch (std::runtime_error& e) {
         std::cerr << "quadratic fit error: " << e.what() << std::endl;
-        quadratic_fit = std::nullopt;
+        return {
+            .valid_samples = samples.size(),
+            .fit = std::nullopt,
+            .peak = std::nullopt
+        };
     }
 
-    
+    // CRITERION 2: ensure that a is negative and outside of the near flat curvature cutoff
+    if (quadratic_fit->a >= 0 || std::abs(quadratic_fit->a) <= settings.near_flat_curvature_cutoff)
+        return {
+            .valid_samples = samples.size(),
+            .fit = std::nullopt,
+            .peak = std::nullopt
+        };
+
+    // calculate the mean z value of the samples and the maximum absolute value z
+    double sum = 0;
+    double max_abs_z = 0;
+    for (const auto& [_, z] : samples) {
+        sum += z;
+        if (const double z_abs = std::abs(z); z_abs > max_abs_z)
+            max_abs_z = z_abs;
+    }
+    const double z_bar = sum / static_cast<double>(samples.size());
+
+    // calculate R^2
+    double sse = 0;
+    double sst = 0;
+    // for each sample, accumulate sum of squares error (SSE) and and total sum of squares (SST)
+    for (const auto& [y, z] : samples) {
+        const double z_hat = quadratic_fit->a * (y * y) + quadratic_fit->b * y + quadratic_fit->c;
+        const double sse_diff = z - z_hat;
+        const double sst_diff = z - z_bar;
+        sse += sse_diff * sse_diff;
+        sst += sst_diff * sst_diff;
+    }
+    // set a scale to ensure we do not divide by 0 or a very small number
+    const double scale = (std::max)(1.0, max_abs_z);
+    const double tolerance = std::numeric_limits<double>::epsilon() * scale;
+
+    // CRITERION 3: ensure that the R^2 value is finite
+    if (const double sst_threshold = samples.size() * tolerance * tolerance;
+        sst <= sst_threshold)
+        return {
+            .valid_samples = samples.size(),
+            .fit = std::nullopt,
+            .peak = std::nullopt
+        };
+
+    // CRITERION 4: ensure R^2 is above the minimum threshold
+    if (const double r_squared = 1.0 - sse / sst; r_squared < settings.min_local_r_squared)
+        return {
+            .valid_samples = samples.size(),
+            .fit = std::nullopt,
+            .peak = std::nullopt
+        };
+
+    // calculate the unconstrained local crown position
+    const double y_apex = - quadratic_fit->b / (2.0 * quadratic_fit->a);
+    // CRITERION 5: ensure the y_apex deviation from the global y position is within the threshold
+    if (std::abs(y_apex - global_y_mm) > settings.max_local_deviation_mm)
+        return {
+            .valid_samples = samples.size(),
+            .fit = std::nullopt,
+            .peak = std::nullopt
+        };
+
+    // calculate the associated apex height value
+    const double z_apex = quadratic_fit->c - (quadratic_fit->b * quadratic_fit->b) / (4.0 * quadratic_fit->a);
+
+    // return the calculated fit and apex
+    return {
+        .valid_samples = samples.size(),
+        .fit = quadratic_fit,
+        .peak = PointYZ{ .y_mm = y_apex, .z_mm = z_apex }
+    };
 }

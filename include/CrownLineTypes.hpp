@@ -32,7 +32,7 @@ namespace CrownLine {
         double huber_threshold = 1.35;
         std::size_t max_irls_iterations = 30;
         double irls_tolerance = 1e-10;
-        double leading_fit_coefficient_threshold = 1e-15;
+        double near_flat_curvature_cutoff = 1e-15;
         bool follow_crown = true;
         double smoothing_length_mm = 25.0;
         double band_width_mm = 5.0;        ///< Full extraction width.
