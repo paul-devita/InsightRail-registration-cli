@@ -593,3 +593,11 @@ std::vector<double> detail::smoothTrajectory(
 
     return y_tildes;
 }
+
+void detail::cleanProfile(
+    Profile &profile,
+    double dx_mm,
+    const Settings &settings
+) {
+
+}

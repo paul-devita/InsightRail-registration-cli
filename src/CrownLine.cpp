@@ -13,7 +13,7 @@ Detection CrownLine::detectCrown(
     const Settings& settings
 ) {
     // collapse each transverse profile into a single median height value
-    std::vector<double> representative_profile = detail::representativeProfile(map);
+    const std::vector<double> representative_profile = detail::representativeProfile(map);
 
     // using the profile, calculate the global crown
     const GlobalCrown global = detail::locateGlobalCrown(representative_profile, map.dy_mm, settings);
@@ -25,7 +25,7 @@ Detection CrownLine::detectCrown(
     for (size_t x = 0; x < map.data.size(); x += map.height) {
         const std::span<const double> transverse_station{
             map.data.begin() + x,
-            map.data.begin() + x + map.height
+            map.height
         };
 
         local.push_back(
@@ -42,4 +42,28 @@ Detection CrownLine::detectCrown(
         .local = local,
         .path_y_mm = path_y_mm
     };
+}
+
+Profile CrownLine::extractProfile(
+    const HeightMapView& map,
+    const std::span<const double> path_y_mm,
+    const Settings& settings,
+    const std::span<const LocalCrown> fitted
+) {
+    const double W_b = settings.band_width_mm;
+
+    std::vector<double> scratch;
+    scratch.reserve(map.height);
+
+    for (size_t i = 0; i < map.width; i++) {
+        const double y_c = path_y_mm[i];
+
+
+
+
+    }
+
+    // I think that there are 2 modes, which means there needs to be a setting in settings.
+    // default is median, which is what I will implement here, this populates the band_median_mm field
+    // then, cleanProfile is used to populate the subsequent fields within the Profile structure, which is the returned by this function
 }
