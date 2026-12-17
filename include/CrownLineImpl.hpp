@@ -41,7 +41,7 @@ namespace CrownLine::detail {
 
     /**
      * @brief Fit one transverse row and apply all local acceptance gates in section 5.3.
-     * @param transverse_station_mm Contiguous transverse station (hold y constant, vary x) in calibrated mm.
+     * @param transverse_station_mm Contiguous transverse station (hold x constant, vary y) in calibrated mm.
      * @param dy_mm Positive centered-grid spacing in mm.
      * @param global_y_mm Same global fitting center for every row.
      * @param settings Local half-width, sample-count, curvature/quality, deviation rules
@@ -53,7 +53,7 @@ namespace CrownLine::detail {
 
     /**
      * @brief Convert accepted local positions to a continuous, bounded path.
-     * @param local Raw row results in longitudinal order.
+     * @param local Raw transverse results in longitudinal order.
      * @param dx_mm Positive row spacing in mm.
      * @param global_y_mm Global fallback and center of the lateral bounds.
      * @param settings Following flag, smoothing length and maximum local deviation.

@@ -16,7 +16,7 @@ namespace CrownLine {
      *         following is disabled so that fitted-apex extraction remains available.
      * @throws std::invalid_argument For malformed map geometry, buffer length or settings.
      */
-    [[nodiscard]] std::optional<Detection> detectCrown(const HeightMapView& map,
+    [[nodiscard]] Detection detectCrown(const HeightMapView& map,
                                                       const Settings& settings = {});
 
     /**
