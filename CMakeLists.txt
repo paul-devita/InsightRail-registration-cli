@@ -137,7 +137,19 @@ find_package(nlohmann_json CONFIG REQUIRED)
 file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp")
 file(GLOB_RECURSE HEADERS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/include/*.h")
 
-add_executable(registration_cli ${SOURCES} ${HEADERS})
+add_executable(registration_cli
+        src/IRRegistration.cpp
+        src/IRRegistrationCLI.cpp
+        src/IRRegistrationLJS8Height.cpp
+        src/IRRegistrationLJS8Luminance.cpp
+        src/TiffOperations.cpp
+        include/IRAtomicBitmap.h
+        include/IRImageProcessingDefaults.h
+        include/IRRegistration.h
+        include/IRRegistrationExceptions.h
+        include/IRRegistrationImpl.h
+        include/IRRegistrationTypes.h
+)
 target_include_directories(registration_cli PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
 
 option(ENABLE_DEBUG_LOG "Enable debug logging" ON)

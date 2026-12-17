@@ -16,7 +16,6 @@
 using namespace CrownLine;
 
 static double medianOfVector(std::vector<double>& v) {
-    // calculate the median using the scratch vector and std::nth_element
     double median;
 
     const size_t middle = v.size() / 2;
@@ -65,7 +64,7 @@ std::vector<double> detail::representativeProfile(
 
         // if there are no valid points, add NaN to the result vector and continue
         if (scratch.size() == 0) {
-            result.push_back(std::nan(""));
+            result.push_back(std::numeric_limits<double>::quiet_NaN());
             continue;
         }
 
@@ -438,4 +437,159 @@ LocalCrown detail::locateLocalCrown(
         .fit = quadratic_fit,
         .peak = PointYZ{ .y_mm = y_apex, .z_mm = z_apex }
     };
+}
+
+/**
+ * @brief Applies longitudinal median filtering to accepted local crowns.
+ *
+ * Maintains a sorted sliding window of finite transverse crown
+ * positions. The window is truncated at both longitudinal boundaries.
+ *
+ * Rejected local crowns are excluded from the median calculation.
+ * Windows containing no accepted positions produce NaN.
+ *
+ * @param local_crowns Local crown estimates in longitudinal order.
+ * @param H Longitudinal half-window size, expressed in samples.
+ *
+ * @return Median-filtered transverse crown positions in millimeters.
+ */
+[[nodiscard]] static std::vector<double> medianFilterLocalCrowns(
+    const std::span<const LocalCrown> local_crowns,
+    size_t H
+) {
+    const size_t n = local_crowns.size();
+
+    // if there are no samples, there are no medians to calculate
+    if (n == 0)
+        return {};
+
+    // limit the half-window to the available longitudinal extent
+    H = (std::min)(H, n - 1);
+
+    // initialize output positions as undefined
+    std::vector<double> result(
+        n,
+        std::numeric_limits<double>::quiet_NaN()
+    );
+
+    // window vector, storage for the largest possible window
+    std::vector<double> window;
+    window.reserve(H + 1 + (std::min)(H, n - 1 - H));
+
+    const auto insert = [&](const size_t k) -> void {
+        if (const auto& peak = local_crowns[k].peak;
+            peak && std::isfinite(peak->y_mm)) {
+            // window is in sorted order, perform binary search to locate insertion position
+            const auto pos = std::ranges::lower_bound(window, peak->y_mm);
+            // insert at the insertion position
+            window.insert(pos, peak->y_mm);
+        }
+    };
+
+    // pre-populate the initial window, excluding the final element
+    for (size_t k = 0; k < H; k++)
+        insert(k);
+
+    // advance the window longitudinally
+    for (size_t i = 0; i < n; i++) {
+        // remove the local crown leaving the window
+        if (i > H)
+            if (const auto& peak = local_crowns[i - H - 1].peak;
+                peak && std::isfinite(peak->y_mm)) {
+                const auto pos = std::ranges::lower_bound(window, peak->y_mm);
+                window.erase(pos);
+            }
+
+        // insert the crown entering the window
+        if (i + H < n)
+            insert(i + H);
+
+        // if the window is empty, preserve the NaN initialed prior
+        if (window.empty())
+            continue;
+
+        // if the window is non-empty, retrieve the median from the sorted window
+        const size_t mid = window.size() / 2;
+
+        // set the correct y value in result
+        result.at(i) = window.size() % 2 == 0
+            ? std::midpoint(window[mid - 1], window[mid])
+            : window[mid];
+    }
+
+    return result;
+}
+
+std::vector<double> detail::smoothTrajectory(
+    const std::span<const LocalCrown> local,
+    const double dx_mm,
+    const double global_y_mm,
+    const Settings& settings
+) {
+    // (6.4) use a constant trajectory if follow crown is disabled
+    if (!settings.follow_crown)
+        return std::vector<double>(local.size(), global_y_mm);
+
+    // ensure that the number of accepted crowns is at least 2
+    size_t accepted_count = 0;
+    for (const auto& crown : local)
+        if (crown.peak.has_value() && ++accepted_count == 2)
+            break;
+
+    // (6.4) Insufficient accepted local crowns
+    // if fewer than 2 local fits succeeded, fall back to the global crown constant trajectory
+    if (accepted_count < 2)
+        return std::vector<double>(local.size(), global_y_mm);
+
+    // (6.1) Determine the longitudinal smoothing window
+    size_t N_s = (std::max)(
+        settings.min_smoothing_sample_count,
+        static_cast<size_t>(std::round(settings.smoothing_length_mm / dx_mm))
+    );
+    if (N_s % 2 == 0) N_s++;
+
+    // define the half window size
+    const size_t H = N_s / 2;
+
+    // (6.2) Perform longitudinal median filtering
+    std::vector<double> y_tildes = medianFilterLocalCrowns(local, H);
+
+    // (6.3) Linear Interpolation
+    // by this point, we have confirmed that we will have at least 2 valid points
+    // the number of valid smoothed points is at least the number of raw accepted points
+    size_t i1 = 0;
+
+    // find the first valid point
+    for (size_t i = 0; i < y_tildes.size(); i++)
+        if (std::isfinite(y_tildes.at(i))) {
+            i1 = i;
+            // fill in preceding values with the nearest value, which is the value at i1
+            std::ranges::fill(y_tildes.begin(), y_tildes.begin() + i1, y_tildes.at(i1));
+            break;
+        }
+
+    // interpolate each point
+    for (size_t i2 = i1 + 1; i2 < y_tildes.size(); i2++) {
+        if (!std::isfinite(y_tildes.at(i2)))
+            continue;
+
+        // for each point in between valid points, interpolate between i1 and i2
+        for (size_t i = i1 + 1; i < i2; i++) {
+            const double t = static_cast<double>(i - i1) / static_cast<double>(i2 - i1);
+            y_tildes.at(i) = std::lerp(y_tildes.at(i1), y_tildes.at(i2), t);
+        }
+        // advance the lower endpoint
+        i1 = i2;
+    }
+
+    // fill in the remaining invalid points, if any
+    std::ranges::fill(y_tildes.begin() + i1 + 1, y_tildes.end(), y_tildes.at(i1));
+
+    // (6.4) Impose lateral bounds
+    const double lower = global_y_mm - settings.max_local_deviation_mm;
+    const double upper = global_y_mm + settings.max_local_deviation_mm;
+    for (double& y : y_tildes)
+        y = std::clamp(y, lower, upper);
+
+    return y_tildes;
 }

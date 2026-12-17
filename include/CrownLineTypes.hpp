@@ -27,6 +27,7 @@ namespace CrownLine {
         double global_half_width_mm = 20.0;
         double local_half_width_mm = 8.0;
         std::size_t min_fit_samples = 7;
+        std::size_t min_smoothing_sample_count = 3;
         double min_local_r_squared = 0.80;
         double max_local_deviation_mm = 3.0;
         double huber_threshold = 1.35;
