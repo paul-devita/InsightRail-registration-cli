@@ -7,24 +7,15 @@
 #include <optional>
 #include <span>
 
+#include <eigen3/Eigen/Core>
+
 namespace CrownLine::detail {
     /**
-     * @brief Collapse the map along the rail by taking a finite-only median in each column.
+     * @brief Collapse the map along the rail by taking a finite-only median along the y-axis.
      * @param map Valid calibrated map.
-     * @return One height per transverse column; NaN if that whole column is missing.
+     * @return One height per y-coordinate; NaN if that whole column is missing.
      */
     [[nodiscard]] std::vector<double> representativeProfile(const HeightMapView& map);
-
-    /**
-     * @brief Fit z = a*y*y + b*y + c by ordinary least squares followed by Huber IRLS.
-     * @param samples Finite transverse samples selected by the caller, in mm.
-     * @param settings Huber threshold, iteration cap and relative coefficient tolerance.
-     * @return Last finite full-rank fit with unweighted quality metrics; std::nullopt if
-     *         there are fewer than three distinct positions or a required solve fails.
-     *         At the iteration cap, use the last successful update.
-     */
-    [[nodiscard]] std::optional<QuadraticFit> fitQuadratic(std::span<const PointYZ> samples,
-                                                          const Settings& settings);
 
     /**
      * @brief Refine the highest representative sample to a global subpixel crown.
@@ -34,19 +25,30 @@ namespace CrownLine::detail {
      * @return No crown for an all-missing signature; otherwise a valid in-AOI vertex
      *         or the discrete peak. Global R-squared is diagnostic only.
      */
-    [[nodiscard]] std::optional<GlobalCrown> locateGlobalCrown(std::span<const double> representative_mm,
+    [[nodiscard]] GlobalCrown locateGlobalCrown(std::span<const double> representative_mm,
                                                               double dy_mm, const Settings& settings);
 
     /**
+     * @brief Fit z = a*y*y + b*y + c by ordinary least squares followed by Huber IRLS.
+     * @param samples Finite transverse samples selected by the caller, in mm.
+     * @param settings Huber threshold, iteration cap and relative coefficient tolerance.
+     * @return Last finite full-rank fit with unweighted quality metrics; std::nullopt if
+     *         there are fewer than three distinct positions or a required solve fails.
+     *         At the iteration cap, use the last successful update.
+     */
+    [[nodiscard]] QuadraticFit fitQuadratic(std::span<const PointYZ> samples,
+                                            const Settings& settings);
+
+    /**
      * @brief Fit one transverse row and apply all local acceptance gates in section 5.3.
-     * @param row_mm Contiguous transverse row in calibrated mm.
+     * @param transverse_station_mm Contiguous transverse station in calibrated mm.
      * @param dy_mm Positive centered-grid spacing in mm.
      * @param global_y_mm Same global fitting center for every row.
      * @param settings Local half-width, sample-count, curvature/quality and deviation rules;
      *        the near-flat curvature cutoff is the fixed value in section 4.5.
      * @return Finite sample count, fit if solved, and vertex only when accepted.
      */
-    [[nodiscard]] LocalCrown locateLocalCrown(std::span<const double> row_mm, double dy_mm,
+    [[nodiscard]] LocalCrown locateLocalCrown(std::span<const double> transverse_station_mm, double dy_mm,
                                              double global_y_mm, const Settings& settings);
 
     /**
