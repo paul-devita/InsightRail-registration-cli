@@ -93,6 +93,17 @@ namespace CrownLine::detail {
      * @param dx_mm Positive longitudinal spacing used for the Hampel window.
      * @param settings Minimum coverage, Hampel window length and robust threshold.
      */
-    void cleanProfile(Profile& profile, double dx_mm, const Settings& settings);
+    [[nodiscard]] std::vector<double> cleanProfile(const Profile& profile, double dx_mm, const Settings& settings);
+
+    /**
+     * @brief Takes the median of the vector in O(N) average time using std::nth_element.
+     *
+     * Will rearrange the elements of the vector provided, so elements will not be in the same
+     * order they were at the start of the function.
+     *
+     * @param v vector of double precision floating point values to take the median of.
+     * @return the median of the vector.
+     */
+    double medianOfVector(std::vector<double>& v);
 
 }

@@ -35,6 +35,7 @@ namespace CrownLine {
         double irls_tolerance = 1e-10;
         double near_flat_curvature_cutoff = 1e-15;
         bool follow_crown = true;
+        bool alternate_crown_extraction = false;
         double smoothing_length_mm = 25.0;
         double band_width_mm = 5.0;        ///< Full extraction width.
         double max_shift_mm = 2.0;         ///< Nominal integer-lag search bound.
@@ -96,7 +97,7 @@ namespace CrownLine {
     };
 
     struct Profile {
-        std::vector<double> band_median_mm; ///< Measured band statistic per row, NaN for an empty band.
+        std::vector<double> raw_elevation_mm; ///< Measured band statistic per row, NaN for an empty band.
         std::vector<double> elevation_mm;   ///< Cleaned output; empty if the scan fails coverage checks.
         double original_valid_fraction;     ///< Finite selected elevations / rows, before filling.
     };

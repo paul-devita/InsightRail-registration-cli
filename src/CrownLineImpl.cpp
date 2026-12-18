@@ -15,7 +15,7 @@
 
 using namespace CrownLine;
 
-static double medianOfVector(std::vector<double>& v) {
+double detail::medianOfVector(std::vector<double>& v) {
     double median;
 
     const size_t middle = v.size() / 2;
@@ -440,84 +440,128 @@ LocalCrown detail::locateLocalCrown(
 }
 
 /**
- * @brief Applies longitudinal median filtering to accepted local crowns.
+ * @brief Calculates a centered sliding median over a sequence
+ *        of projected scalar values.
  *
- * Maintains a sorted sliding window of finite transverse crown
- * positions. The window is truncated at both longitudinal boundaries.
+ * Maintains a sorted sliding window containing finite projected
+ * values. The window is truncated at the boundaries of the input
+ * sequence. Empty windows produce NaN.
  *
- * Rejected local crowns are excluded from the median calculation.
- * Windows containing no accepted positions produce NaN.
+ * @tparam Range Indexable container providing size() and operator[].
+ * @tparam GetValue Callable accepting an element of Range and
+ *         returning a value convertible to double. Defaults to
+ *         std::identity.
  *
- * @param local_crowns Local crown estimates in longitudinal order.
- * @param H Longitudinal half-window size, expressed in samples.
+ * @param values Input sequence in longitudinal order.
+ * @param H Half-window size expressed in longitudinal samples.
+ * @param getValue Optional projection used to extract a scalar
+ *        value from each element. Must produce consistent results
+ *        for repeated accesses to the same element.
  *
- * @return Median-filtered transverse crown positions in millimeters.
+ * @return A vector of median-filtered values with the same size
+ *         as the input sequence.
  */
-[[nodiscard]] static std::vector<double> medianFilterLocalCrowns(
-    const std::span<const LocalCrown> local_crowns,
-    size_t H
+template<typename Range, typename GetValue = std::identity>
+[[nodiscard]] static std::vector<double> slidingMedian(
+    const Range& values,
+    size_t H,
+    GetValue getValue = {}
 ) {
-    const size_t n = local_crowns.size();
+    const size_t n = values.size();
 
-    // if there are no samples, there are no medians to calculate
     if (n == 0)
         return {};
 
-    // limit the half-window to the available longitudinal extent
+    // Limit the half-window to the available longitudinal extent.
     H = (std::min)(H, n - 1);
 
-    // initialize output positions as undefined
+    // Initialize all output values as undefined.
     std::vector<double> result(
         n,
         std::numeric_limits<double>::quiet_NaN()
     );
 
-    // window vector, storage for the largest possible window
+    // Reserve storage for the largest possible window.
     std::vector<double> window;
-    window.reserve(H + 1 + (std::min)(H, n - 1 - H));
+    window.reserve(H >= n / 2 ? n : 2 * H + 1);
 
-    const auto insert = [&](const size_t k) -> void {
-        if (const auto& peak = local_crowns[k].peak;
-            peak && std::isfinite(peak->y_mm)) {
-            // window is in sorted order, perform binary search to locate insertion position
-            const auto pos = std::ranges::lower_bound(window, peak->y_mm);
-            // insert at the insertion position
-            window.insert(pos, peak->y_mm);
+    // Extract the scalar value at the specified index.
+    const auto valueAt = [&](size_t k) -> double {
+        return std::invoke(getValue, values[k]);
+    };
+
+    // Insert a finite value while maintaining sorted order.
+    const auto insert = [&](size_t k) {
+        if (const double value = valueAt(k); std::isfinite(value)) {
+            const auto pos =
+                std::ranges::lower_bound(window, value);
+
+            window.insert(pos, value);
         }
     };
 
-    // pre-populate the initial window, excluding the final element
-    for (size_t k = 0; k < H; k++)
+    // Prepopulate the initial window.
+    for (size_t k = 0; k < H; ++k)
         insert(k);
 
-    // advance the window longitudinally
-    for (size_t i = 0; i < n; i++) {
-        // remove the local crown leaving the window
+    // Advance the sliding window longitudinally.
+    for (size_t i = 0; i < n; ++i) {
+        // Remove the value leaving the window.
         if (i > H)
-            if (const auto& peak = local_crowns[i - H - 1].peak;
-                peak && std::isfinite(peak->y_mm)) {
-                const auto pos = std::ranges::lower_bound(window, peak->y_mm);
+            if (const double value = valueAt(i - H - 1); std::isfinite(value)) {
+                const auto pos =
+                    std::ranges::lower_bound(window, value);
+
                 window.erase(pos);
             }
 
-        // insert the crown entering the window
-        if (i + H < n)
+        // Insert the value entering the window.
+        if (H < n - i)
             insert(i + H);
 
-        // if the window is empty, preserve the NaN initialed prior
+        // Preserve NaN for empty windows.
         if (window.empty())
             continue;
 
-        // if the window is non-empty, retrieve the median from the sorted window
+        // Retrieve the median from the sorted window.
         const size_t mid = window.size() / 2;
 
         // set the correct y value in result
         result.at(i) = window.size() % 2 == 0
-            ? std::midpoint(window[mid - 1], window[mid])
-            : window[mid];
+            ? std::midpoint(window.at(mid - 1), window.at(mid))
+            : window.at(mid);
     }
 
     return result;
+}
+
+static void interpolateMissingValues(std::vector<double>& vec) {
+
+    // find the first valid point
+    size_t i1;
+    for (i1 = 0; i1 < vec.size(); i1++)
+        if (std::isfinite(vec.at(i1))) {
+            // fill in preceding values with the nearest value, which is the value at i1
+            std::ranges::fill(vec.begin(), vec.begin() + i1, vec.at(i1));
+            break;
+        }
+
+    // interpolate each point
+    for (size_t i2 = i1 + 1; i2 < vec.size(); i2++) {
+        if (!std::isfinite(vec.at(i2)))
+            continue;
+
+        // for each point in between valid points, interpolate between i1 and i2
+        for (size_t i = i1 + 1; i < i2; i++) {
+            const double t = static_cast<double>(i - i1) / static_cast<double>(i2 - i1);
+            vec.at(i) = std::lerp(vec.at(i1), vec.at(i2), t);
+        }
+        // advance the lower endpoint
+        i1 = i2;
+    }
+
+    // fill in the remaining invalid points, if any
+    std::ranges::fill(vec.begin() + i1 + 1, vec.end(), vec.at(i1));
 }
 
 std::vector<double> detail::smoothTrajectory(
@@ -552,38 +596,20 @@ std::vector<double> detail::smoothTrajectory(
     const size_t H = N_s / 2;
 
     // (6.2) Perform longitudinal median filtering
-    std::vector<double> y_tildes = medianFilterLocalCrowns(local, H);
+    std::vector<double> y_tildes = slidingMedian(
+        local,
+        H,
+        [](const LocalCrown& lc) -> double {
+            return lc.peak.has_value()
+                ? lc.peak->y_mm
+                : std::numeric_limits<double>::quiet_NaN();
+        }
+    );
 
     // (6.3) Linear Interpolation
     // by this point, we have confirmed that we will have at least 2 valid points
     // the number of valid smoothed points is at least the number of raw accepted points
-    size_t i1 = 0;
-
-    // find the first valid point
-    for (size_t i = 0; i < y_tildes.size(); i++)
-        if (std::isfinite(y_tildes.at(i))) {
-            i1 = i;
-            // fill in preceding values with the nearest value, which is the value at i1
-            std::ranges::fill(y_tildes.begin(), y_tildes.begin() + i1, y_tildes.at(i1));
-            break;
-        }
-
-    // interpolate each point
-    for (size_t i2 = i1 + 1; i2 < y_tildes.size(); i2++) {
-        if (!std::isfinite(y_tildes.at(i2)))
-            continue;
-
-        // for each point in between valid points, interpolate between i1 and i2
-        for (size_t i = i1 + 1; i < i2; i++) {
-            const double t = static_cast<double>(i - i1) / static_cast<double>(i2 - i1);
-            y_tildes.at(i) = std::lerp(y_tildes.at(i1), y_tildes.at(i2), t);
-        }
-        // advance the lower endpoint
-        i1 = i2;
-    }
-
-    // fill in the remaining invalid points, if any
-    std::ranges::fill(y_tildes.begin() + i1 + 1, y_tildes.end(), y_tildes.at(i1));
+    interpolateMissingValues(y_tildes);
 
     // (6.4) Impose lateral bounds
     const double lower = global_y_mm - settings.max_local_deviation_mm;
@@ -594,10 +620,47 @@ std::vector<double> detail::smoothTrajectory(
     return y_tildes;
 }
 
-void detail::cleanProfile(
-    Profile &profile,
-    double dx_mm,
+std::vector<double> detail::cleanProfile(
+    const Profile &profile,
+    const double dx_mm,
     const Settings &settings
 ) {
+    // total number of samples to be processed
+    const size_t n = profile.raw_elevation_mm.size();
 
+    // copy raw values
+    std::vector<double> result = profile.raw_elevation_mm;
+
+    // linearly interpolate missing values
+
+
+    // determine the number of samples within the window length
+    size_t N_s = static_cast<size_t>(std::round(settings.hampel_length_mm / dx_mm));
+    if (N_s % 2 == 0) N_s++;
+
+    // define the half window size
+    const size_t H = N_s / 2;
+
+    // determine the medians using general sliding median function
+    const std::vector<double> medians = slidingMedian(profile.raw_elevation_mm, H);
+
+    // create vector of absolute deviations
+    std::vector<double> absolute_deviations(n);
+    for (size_t i = 0; i < n; i++)
+        absolute_deviations.at(i) = std::abs(profile.raw_elevation_mm.at(i) - medians.at(i));
+
+    // create vector of median absolute deviations
+    const std::vector<double> mads = slidingMedian(absolute_deviations, H);
+
+    const auto isOutlier = [&](const size_t i) -> bool {
+        const double s_i = 1.4826 * mads.at(i);
+        return s_i > 0.0 && absolute_deviations.at(i) > settings.hampel_threshold * s_i;
+    };
+
+    for (size_t i = 1; i < n - 1; i++) {
+        if (isOutlier(i) &&
+            !isOutlier(i - 1) &&
+            !isOutlier(i + 1))
+
+    }
 }

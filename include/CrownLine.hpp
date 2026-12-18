@@ -50,14 +50,14 @@ namespace CrownLine {
      * @brief Measure and clean a longitudinal profile on the supplied path.
      * @param map Calibrated map from which to measure heights.
      * @param path_y_mm One finite transverse center per row on this exact grid.
-     * @param settings Band width, minimum original coverage and Hampel parameters.
+     * @param settings Bandwidth, minimum original coverage and Hampel parameters.
      * @param fitted Optional row records from detectCrown on this exact map. Omit for
      *        band-median extraction (including frozen-reference comparisons). Supplying
      *        the records selects fitted-apex extraction with a band fallback per rejection.
      * @return Band medians, original coverage, and cleaned selected elevations if accepted.
      * @throws std::invalid_argument For malformed input, mismatched row counts, or invalid settings.
      */
-    [[nodiscard]] Profile extractProfile(const HeightMapView& map, std::span<const double> path_y_mm,
-                                         const Settings& settings = {},
-                                         std::span<const LocalCrown> fitted = {});
+    [[nodiscard]] std::optional<Profile> extractProfile(const HeightMapView &map, std::span<const double> path_y_mm,
+                                                        const Settings &settings = {},
+                                                        std::span<const LocalCrown> fitted = {});
 }
