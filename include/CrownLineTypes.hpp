@@ -5,8 +5,19 @@
 #include <span>
 #include <optional>
 #include <vector>
+#include <memory>
 
 namespace CrownLine {
+
+    /// temporary LaserData structure for testing
+    struct LaserData {
+        std::unique_ptr<double> data;
+        std::size_t width;
+        std::size_t height;
+        double dx_mm;
+        double dy_mm;
+    };
+
     /// A calibrated, rail-aligned, cropped grid. Row i starts at index i * width.
     struct HeightMapView {
         std::span<const double> data;  ///< Borrowed, row-major. Nonfinite means missing.
@@ -100,6 +111,20 @@ namespace CrownLine {
         std::vector<double> raw_elevation_mm; ///< Measured band statistic per row, NaN for an empty band.
         std::vector<double> elevation_mm;   ///< Cleaned output; empty if the scan fails coverage checks.
         double original_valid_fraction;     ///< Finite selected elevations / rows, before filling.
+    };
+
+    /// First scan measurements and the owned reference for all later scans.
+    struct FirstScanResult {
+        GlobalCrown global;
+        std::vector<LocalCrown> local;
+        FrozenReference reference;
+        Profile profile;
+    };
+
+    /// Measurements from one subsequent scan.
+    struct SubsequentScanResult {
+        AlignedReference aligned;
+        Profile profile;
     };
 
 }

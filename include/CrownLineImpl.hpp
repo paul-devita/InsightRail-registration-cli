@@ -119,4 +119,62 @@ namespace CrownLine::detail {
      */
     void interpolateMissingValues(std::vector<double>& vec) noexcept;
 
+    /**
+     * @brief Detect the global crown, accepted local vertices, and final transverse path.
+     * @param map Calibrated AOI; x = i*dx and y = (j - (columns-1)/2.0)*dy in mm.
+     * @param representative_mm representative transverse profile in mm.
+     * @param settings Detection, fitting and smoothing parameters.
+     * @return Owned detection, or std::nullopt when the map has no finite height.
+     *         A rejected local fit affects only its row. Local fits are retained when
+     *         following is disabled so that fitted-apex extraction remains available.
+     * @throws std::invalid_argument For malformed map geometry, buffer length or settings.
+     */
+    [[nodiscard]] Detection detectCrown(const HeightMapView& map,
+                                        std::span<const double> representative_mm,
+                                        const Settings& settings);
+
+    /**
+     * @brief Place an accepted reference path on the current scan.
+     * @param current Scan sharing the reference's physical AOI, orientation and transverse grid.
+     * @param reference Accepted reference. Longitudinal spacing may differ for the same extent.
+     * @param settings Shift-search bound and minimum correlation.
+     * @return Resampled path plus one signed shift, with the correlation decision retained.
+     *         No local re-detection or transverse height-map resampling is performed.
+     * @throws std::invalid_argument For malformed inputs, incompatible geometry or invalid settings.
+     */
+    [[nodiscard]] AlignedReference alignReference(const HeightMapView& current,
+                                                  const FrozenReference& reference,
+                                                  const Settings& settings = {});
+
+    /**
+     * @brief Measure and clean a longitudinal profile on the supplied path.
+     * @param map Calibrated map from which to measure heights.
+     * @param path_y_mm One finite transverse center per row on this exact grid.
+     * @param settings Bandwidth, minimum original coverage and Hampel parameters.
+     * @param fitted Optional row records from detectCrown on this exact map. Omit for
+     *        band-median extraction (including frozen-reference comparisons). Supplying
+     *        the records selects fitted-apex extraction with a band fallback per rejection.
+     * @return Band medians, original coverage, and cleaned selected elevations if accepted std::nullopt otherwise.
+     * @throws std::invalid_argument For malformed input, mismatched row counts, or invalid settings.
+     */
+    [[nodiscard]] std::optional<Profile> extractProfile(const HeightMapView &map, std::span<const double> path_y_mm,
+                                                        const Settings &settings = {},
+                                                        std::span<const LocalCrown> fitted = {});
+
+    /**
+     * @brief Perform Sections 3–6 using an already computed representative profile.
+     * @param map First scan on its native grid.
+     * @param signature_mm One raw representative height per y, in original order.
+     * @param settings Global fitting, local fitting and trajectory smoothing parameters.
+     * @return Global and local diagnostics and one finite y per x, or std::nullopt
+     *         if no global crown can be established.
+     * @throws std::invalid_argument For incompatible dimensions or invalid settings.
+     * @note Call locateGlobalCrown with signature_mm, then perform the local fits
+     *       and smoothTrajectory. Preserve the signature, including missing values.
+     */
+    [[nodiscard]] std::optional<Detection> detectFirstCrown(
+        const HeightMapView& map,
+        std::span<const double> signature_mm,
+        const Settings& settings
+    );
 }

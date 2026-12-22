@@ -332,8 +332,6 @@ LocalCrown detail::locateLocalCrown(
     const double global_y_mm,
     const Settings& settings
 ) {
-
-    // confirm there are at least min_fit_samples samples within the selected row
     const double center_index = (static_cast<double>(transverse_station_mm.size()) - 1.0) / 2.0;
     std::vector<PointYZ> samples;
     samples.reserve(transverse_station_mm.size());
@@ -895,5 +893,179 @@ std::vector<double> detail::cleanProfile(
             result.at(i) = medians.at(i);
     }
 
+    return result;
+}
+
+Detection detail::detectCrown(
+    const HeightMapView& map,
+    const std::span<const double> representative_mm,
+    const Settings& settings
+) {
+    Detection result{};
+
+    // using the profile, calculate the global crown
+    result.global = locateGlobalCrown(
+        representative_mm,
+        map.dy_mm,
+        settings
+    );
+    const double y_global = result.global.peak.y_mm;
+
+    // for each transverse station of the rail, attempt to calculate a local crown
+    result.local.reserve(map.width);
+    // reusable storage for a single transverse station
+    std::vector<double> scratch(map.height);
+
+    // calculate the local crown at each longitudinal position'
+    for (size_t x = 0; x < map.width; x++) {
+        // hold x constant and collect all transverse samples
+        for (size_t y = 0; y < map.height; y++)
+            scratch.at(y) = map.data[y * map.width + x];
+        // calculate and store the local crown
+        result.local.push_back(
+            locateLocalCrown(
+                scratch,
+                map.dy_mm,
+                y_global,
+                settings
+            )
+        );
+    }
+
+    // smooth the trajectory or fall back to the global crown
+    result.path_y_mm = detail::smoothTrajectory(
+        result.local,
+        map.dx_mm,
+        y_global,
+        settings
+    );
+
+    return result;
+}
+
+AlignedReference detail::alignReference(
+    const HeightMapView &current,
+    const FrozenReference &reference,
+    const Settings &settings
+) {
+    AlignedReference result{};
+
+    // calculate the representative profile of the current TIFF
+    std::vector<double> current_signature_mm = detail::representativeProfile(current);
+
+    // estimate the shift
+    result.shift = detail::estimateShift(
+        reference.signature_mm,
+        current_signature_mm,
+        current.dy_mm,
+        settings
+    );
+
+    // resample the current image
+    result.path_y_mm = detail::resamplePath(
+        PathView{ .y_mm = reference.accepted_y_mm, .dx_mm = reference.dx_mm },
+        current.width,
+        current.dx_mm
+    );
+
+    // if the shift is not 0.0, apply it to every point
+    if (result.shift.applied_mm > std::numeric_limits<double>::epsilon())
+        for (double& y : result.path_y_mm)
+            y+= result.shift.applied_mm;
+
+    return result;
+}
+
+// todo: implement optimization https://chatgpt.com/s/t_6b25a24516cc8191a0cab1fb50bdebc8
+std::optional<Profile> detail::extractProfile(
+    const HeightMapView &map,
+    const std::span<const double> path_y_mm,
+    const Settings &settings,
+    const std::span<const LocalCrown> fitted
+) {
+    // validate the supplied crown trajectory
+    if (path_y_mm.size() != map.width)
+        throw std::invalid_argument(
+            "Crown trajectory length must match longitudinal sample count"
+        );
+
+    // fitted extraction requires a local crown record for every longitudinal position.
+    if (settings.alternate_crown_extraction &&
+        fitted.size() != map.width)
+        throw std::invalid_argument(
+            "Fitted crown extraction requires local crown data "
+            "for every longitudinal position"
+        );
+
+    // center index to be utilized for conversion from index to mm
+    const double center_index = static_cast<double>(map.height - 1) / 2.0;
+
+    // half width window utilized to accept points
+    const double W_b_d2 = settings.band_width_mm / 2.0;
+
+    // result structure
+    Profile result{};
+    result.raw_elevation_mm.reserve(map.width);
+
+    // reused scratch memory for median calculation
+    std::vector<double> scratch;
+    scratch.reserve(map.height);
+
+    // amount of valid samples post band calculation
+    size_t new_valid_count = 0;
+
+    for (size_t i = 0; i < map.width; i++) {
+        const double y_c_mm = path_y_mm[i];
+
+        // (7.1) extract points within W_b of the path_y_mm at that index
+        for (size_t j = 0; j < map.height; j++) {
+            const double y_mm = (static_cast<double>(j) - center_index) * map.dy_mm;
+            if (const double diff = std::abs(y_mm - y_c_mm); diff <= W_b_d2) {
+                const size_t index = j * map.width + i;
+                if (const double z = map.data[index]; std::isfinite(z))
+                    scratch.push_back(z);
+            }
+        }
+
+        // (7.3) Alternate Extraction: fitted crown
+        if (settings.alternate_crown_extraction && // if the alternate crown extraction is enabled
+            fitted[i].peak.has_value()) // ensure that the fit is valid, if not fall back on median method
+        {
+            result.raw_elevation_mm.push_back(fitted[i].peak->z_mm);
+            new_valid_count++; // increment valid counts, since we added a valid value
+            scratch.clear();
+            continue;
+        }
+
+        // (7.2) Default extraction: crown-band median
+        // if there are no samples, do not take median instead insert NaN
+        if (scratch.empty())
+            result.raw_elevation_mm.push_back(std::numeric_limits<double>::quiet_NaN());
+        else {
+            // if there are sufficient samples, take the median and add it
+            const double median = detail::medianOfVector(scratch);
+            result.raw_elevation_mm.push_back(median);
+            new_valid_count++; // increment valid counts, since we added a valid value
+        }
+        // clear the scratch vector
+        scratch.clear();
+    }
+
+    // ensure that there are at least 2 valid samples, rejecting the scan otherwise
+    if (new_valid_count < 2)
+        return std::nullopt;
+
+    const double new_valid_ratio = static_cast<double>(new_valid_count) / static_cast<double>(map.width);
+
+    // ensure that the ratio of new valid samples to originally valid samples is within the threshold
+    if (new_valid_ratio < settings.min_valid_fraction)
+        return std::nullopt;
+
+    result.original_valid_fraction = new_valid_ratio;
+
+    // once valid, perform cleanup on the raw extracted profile
+    result.elevation_mm =  detail::cleanProfile(result, map.dx_mm, settings);
+
+    // return the resulting profile
     return result;
 }

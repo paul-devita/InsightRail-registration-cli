@@ -4,60 +4,44 @@
 #include <CrownLineTypes.hpp>
 
 #include <optional>
-#include <span>
+#include <memory>
 
 namespace CrownLine {
-    /**
-     * @brief Detect the global crown, accepted local vertices, and final transverse path.
-     * @param map Calibrated AOI; x = i*dx and y = (j - (columns-1)/2.0)*dy in mm.
-     * @param settings Detection, fitting and smoothing parameters.
-     * @return Owned detection, or std::nullopt when the map has no finite height.
-     *         A rejected local fit affects only its row. Local fits are retained when
-     *         following is disabled so that fitted-apex extraction remains available.
-     * @throws std::invalid_argument For malformed map geometry, buffer length or settings.
-     */
-    [[nodiscard]] Detection detectCrown(const HeightMapView& map,
-                                                      const Settings& settings = {});
 
     /**
-     * @brief Accept a detected or previously saved path on the first scan's grid.
-     * @param first First scan in the common physical AOI; supplies the reference signature.
-     * @param path Detected or saved path with its own physical x spacing and the same extent.
-     * @param manual_offset_mm Additional signed transverse translation, applied once after
-     *        x resampling. Pass zero for an already accepted path requiring no new translation.
-     * @return Owned path and unshifted transverse signature. Use accepted_y_mm to extract
-     *         the first profile as well as to establish the baseline for later scans.
-     * @throws std::invalid_argument For a malformed grid/path, incompatible extent or
-     *         nonfinite offset or translated coordinate.
+     * @brief Detect the first crown line, freeze it and measure the reference TOR profile.
+     * @param scan Calibrated first scan, aligned to the rail and cropped to the common AOI.
+     * @param settings Detection, smoothing, band extraction and cleanup parameters.
+     * @param manual_offset_mm Signed displacement added once to the detected y positions.
+     * @pre scan.data owns at least scan.width * scan.height contiguous doubles.
+     * @return The fit diagnostics, accepted path, original signature and measured profile.
+     *         Returns std::nullopt if detection fails or the profile fails coverage checks.
+     * @throws std::invalid_argument For invalid scan geometry, offset or algorithm settings.
+     * @note Uses the band median for frozen-reference measurements, even if
+     *       alternate_crown_extraction is enabled. The caller's settings are unchanged.
      */
-    [[nodiscard]] FrozenReference makeReference(const HeightMapView& first, const PathView& path,
-                                                double manual_offset_mm = 0.0);
+    [[nodiscard]] std::optional<FirstScanResult> detectFirstCrownLine(
+        const LaserData& scan,
+        const Settings& settings = {},
+        double manual_offset_mm = 0.0
+    );
 
     /**
-     * @brief Place an accepted reference path on the current scan.
-     * @param current Scan sharing the reference's physical AOI, orientation and transverse grid.
-     * @param reference Accepted reference. Longitudinal spacing may differ for the same extent.
-     * @param settings Shift-search bound and minimum correlation.
-     * @return Resampled path plus one signed shift, with the correlation decision retained.
-     *         No local re-detection or transverse height-map resampling is performed.
-     * @throws std::invalid_argument For malformed inputs, incompatible geometry or invalid settings.
+     * @brief Align the first scan's accepted crown line and measure the current TOR profile.
+     * @param scan Calibrated scan in the same physical AOI and orientation as the first.
+     * @param reference Original reference returned by detectFirstScan. Reuse it for every scan.
+     * @param settings Registration, band extraction and cleanup parameters.
+     * @pre scan.data owns at least scan.width * scan.height contiguous doubles.
+     * @return Aligned path, shift diagnostics and measured profile, or std::nullopt if
+     *         the profile fails coverage checks. Weak or undefined correlation applies
+     *         zero shift and still permits extraction on the reference path.
+     * @throws std::invalid_argument For invalid geometry, incompatible grids or invalid settings.
+     * @note Both scans must share the transverse grid and physical x extent. A different
+     *       x spacing is allowed. Only the path moves. Measurements use the band median.
      */
-    [[nodiscard]] AlignedReference alignReference(const HeightMapView& current,
-                                                  const FrozenReference& reference,
-                                                  const Settings& settings = {});
-
-    /**
-     * @brief Measure and clean a longitudinal profile on the supplied path.
-     * @param map Calibrated map from which to measure heights.
-     * @param path_y_mm One finite transverse center per row on this exact grid.
-     * @param settings Bandwidth, minimum original coverage and Hampel parameters.
-     * @param fitted Optional row records from detectCrown on this exact map. Omit for
-     *        band-median extraction (including frozen-reference comparisons). Supplying
-     *        the records selects fitted-apex extraction with a band fallback per rejection.
-     * @return Band medians, original coverage, and cleaned selected elevations if accepted std::nullopt otherwise.
-     * @throws std::invalid_argument For malformed input, mismatched row counts, or invalid settings.
-     */
-    [[nodiscard]] std::optional<Profile> extractProfile(const HeightMapView &map, std::span<const double> path_y_mm,
-                                                        const Settings &settings = {},
-                                                        std::span<const LocalCrown> fitted = {});
+    [[nodiscard]] std::optional<SubsequentScanResult> detectSubsequentCrownLine(
+        const LaserData& scan,
+        const FrozenReference& reference,
+        const Settings& settings = {}
+    );
 }
