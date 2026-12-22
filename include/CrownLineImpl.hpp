@@ -66,12 +66,12 @@ namespace CrownLine::detail {
     /**
      * @brief Evaluate a stored trajectory on target longitudinal stations by linear interpolation.
      * @param path Finite positions on the source x grid beginning at x = 0.
-     * @param rows Number of target stations beginning at the same x origin.
-     * @param dx_mm Positive target longitudinal spacing.
+     * @param target_width Number of target stations beginning at the same x origin.
+     * @param target_dx_mm Positive target longitudinal spacing.
      * @return A position for each target station, including the original endpoints.
      * @throws std::invalid_argument For malformed paths or incompatible physical extents.
      */
-    [[nodiscard]] std::vector<double> resamplePath(PathView path, std::size_t rows, double dx_mm);
+    [[nodiscard]] std::vector<double> resamplePath(const PathView& path, std::size_t target_width, double target_dx_mm);
 
     /**
      * @brief Estimate the single transverse correction from overlapping signature correlations.
@@ -88,10 +88,13 @@ namespace CrownLine::detail {
 
     /**
      * @brief Check original coverage, fill longitudinal gaps, then replace isolated spikes.
-     * @param[in,out] profile elevation_mm enters as raw selected elevations. Set original_valid_fraction
-     *        before modifying samples. Clear elevation_mm on rejection; preserve band_median_mm.
+     * @param profile cleans raw_elevation_mm into new vector. Interpolates missing values then passes
+     *                them through a isolated-spike Hampel filter, replacing outlier terms with the local
+     *                median.
      * @param dx_mm Positive longitudinal spacing used for the Hampel window.
      * @param settings Minimum coverage, Hampel window length and robust threshold.
+     *
+     * @return Cleaned elevation vector.
      */
     [[nodiscard]] std::vector<double> cleanProfile(const Profile& profile, double dx_mm, const Settings& settings);
 
@@ -102,8 +105,18 @@ namespace CrownLine::detail {
      * order they were at the start of the function.
      *
      * @param v vector of double precision floating point values to take the median of.
-     * @return the median of the vector.
+     * @return The median of the vector.
      */
     double medianOfVector(std::vector<double>& v);
+
+    /**
+     * @brief Interpolates values between valid points within the input vector. Leading invalid values within
+     *        the vector are replaced by the first valid value, and trailing invalid values are replaced by the
+     *        last valid value.
+     *
+     * @param[in,out] vec input vector containing at least 2 valid, finite points. Contains interpolated
+     *                    values after the function completes.
+     */
+    void interpolateMissingValues(std::vector<double>& vec) noexcept;
 
 }

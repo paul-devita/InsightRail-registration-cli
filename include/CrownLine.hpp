@@ -30,7 +30,7 @@ namespace CrownLine {
      * @throws std::invalid_argument For a malformed grid/path, incompatible extent or
      *         nonfinite offset or translated coordinate.
      */
-    [[nodiscard]] FrozenReference makeReference(const HeightMapView& first, PathView path,
+    [[nodiscard]] FrozenReference makeReference(const HeightMapView& first, const PathView& path,
                                                 double manual_offset_mm = 0.0);
 
     /**
@@ -54,7 +54,7 @@ namespace CrownLine {
      * @param fitted Optional row records from detectCrown on this exact map. Omit for
      *        band-median extraction (including frozen-reference comparisons). Supplying
      *        the records selects fitted-apex extraction with a band fallback per rejection.
-     * @return Band medians, original coverage, and cleaned selected elevations if accepted.
+     * @return Band medians, original coverage, and cleaned selected elevations if accepted std::nullopt otherwise.
      * @throws std::invalid_argument For malformed input, mismatched row counts, or invalid settings.
      */
     [[nodiscard]] std::optional<Profile> extractProfile(const HeightMapView &map, std::span<const double> path_y_mm,

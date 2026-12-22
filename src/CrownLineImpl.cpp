@@ -7,6 +7,7 @@
 #include <memory>
 #include <numeric>
 #include <vector>
+#include <span>
 
 #include <eigen3/Eigen/Core>
 #include <Eigen/QR>
@@ -535,8 +536,7 @@ template<typename Range, typename GetValue = std::identity>
     return result;
 }
 
-static void interpolateMissingValues(std::vector<double>& vec) {
-
+void detail::interpolateMissingValues(std::vector<double>& vec) noexcept {
     // find the first valid point
     size_t i1;
     for (i1 = 0; i1 < vec.size(); i1++)
@@ -620,6 +620,234 @@ std::vector<double> detail::smoothTrajectory(
     return y_tildes;
 }
 
+std::vector<double> detail::resamplePath(
+    const PathView& path,
+    const std::size_t target_width,
+    const double target_dx_mm
+) {
+    const size_t& source_width = path.y_mm.size();
+    const double& source_dx_mm = path.dx_mm;
+
+    // calculate the longitudinal extent of the source path and target
+    const double source_extent = (source_width - 1) * source_dx_mm;
+    const double target_extent = (target_width - 1) * target_dx_mm;
+
+    // if the extents are the same, copy the original path and return it
+    if (std::abs(source_extent - target_extent) <= std::numeric_limits<double>::epsilon()) {
+        const std::vector<double> result{path.y_mm.begin(), path.y_mm.end()};
+        return result;
+    }
+
+    // for each point in the target line, interpolate from the source line
+    std::vector<double> result(target_width);
+    for (size_t i = 0; i < target_width; i++) {
+        const double u = static_cast<double>(i) * target_dx_mm / source_dx_mm;
+        const size_t i1 = static_cast<size_t>(std::floor(u));
+        const size_t i2 = static_cast<size_t>(std::ceil(u));
+        result.at(i) = std::lerp(
+            path.y_mm[i1],
+            path.y_mm[i2],
+            u - static_cast<double>(i1)
+        );
+    }
+
+    return result;
+}
+
+/**
+ * @brief Calculates the Pearson correlation between two
+ *        equally sized, finite sequences.
+ *
+ * @param a First sequence of overlapping elevations.
+ * @param b Second sequence of overlapping elevations.
+ *
+ * @return Pearson correlation, or std::nullopt when
+ *         correlation is undefined.
+ */
+[[nodiscard]] static double pearsonCorrelation(
+    const std::span<const double> a,
+    const std::span<const double> b
+) {
+    if (a.size() != b.size() || a.size() < 2)
+        return std::numeric_limits<double>::quiet_NaN();
+
+    const Eigen::Map<const Eigen::VectorXd> A(a.data(), a.size());
+    const Eigen::Map<const Eigen::VectorXd> B(b.data(), b.size());
+
+    const double a_bar = A.mean();
+    const double b_bar = B.mean();
+
+    const auto a_centered = A.array() - a_bar;
+    const auto b_centered = B.array() - b_bar;
+
+    // calculate the cross-deviation sum
+    const double numerator = (a_centered * b_centered).sum();
+
+    // calculate the individual sums of squared deviations
+    const double a_sst = a_centered.square().sum();
+    const double b_sst = b_centered.square().sum();
+
+    const double denominator = std::sqrt(a_sst) * std::sqrt(b_sst);
+
+    if (!std::isfinite(denominator) || denominator <= 0.0)
+        return std::numeric_limits<double>::quiet_NaN();
+
+    const double correlation = numerator / denominator;
+
+    if (!std::isfinite(correlation))
+        return std::numeric_limits<double>::quiet_NaN();
+
+    return std::clamp(correlation, -1.0, 1.0);
+}
+
+RigidShift detail::estimateShift(
+    std::span<const double> reference_mm,
+    std::span<const double> current_mm,
+    const double dy_mm,
+    const Settings &settings
+) {
+    // aligned reference returned on failure
+    constexpr RigidShift UNUSABLE_CORRELATION = {
+        .applied_mm = 0.0, // indicates that the correlation is unusable
+        .correlation = std::nullopt
+    };
+
+    // ensure that the two profiles have the same longitudinal extent
+    if (reference_mm.size() != current_mm.size())
+        throw std::invalid_argument("current height map and reference profile have different longitudinal extents");
+
+    // ensure there are at least 2 valid points before interpolation
+    size_t current_valid_count = 0;
+    for (const double& c : current_mm) {
+        current_valid_count += static_cast<size_t>(std::isfinite(c));
+        if (current_valid_count >= 2)
+            break;
+    }
+    if (current_valid_count < 2)
+        return UNUSABLE_CORRELATION;
+
+    // amount of samples
+    const size_t n = reference_mm.size();
+
+    // interpolated vectors
+    std::vector<double> ref_interpolated(reference_mm.begin(), reference_mm.end());
+    std::vector<double> cur_interpolated(current_mm.begin(), current_mm.end());
+
+    // interpolate both signatures
+    detail::interpolateMissingValues(ref_interpolated);
+    detail::interpolateMissingValues(cur_interpolated);
+
+    // normalize both signatures
+    std::vector<double> scratch;
+    scratch.reserve(n);
+    const auto normalizeSignature = [&scratch](std::vector<double>& vec) -> bool {
+        // eigen map to the vector
+        Eigen::Map<Eigen::VectorXd> vals(
+            vec.data(),
+            vec.size()
+        );
+        // calculate the standard deviation
+        const double mean = vals.mean();
+        const double stddev = std::sqrt(
+            (vals.array() - mean).square().mean()
+        );
+        // ensure that the stddev is non-zero
+        if (std::abs(stddev) <= std::numeric_limits<double>::epsilon())
+            return false;
+
+        // copy the vector to preserve order after median calculation
+        scratch = vec;
+        const double median = detail::medianOfVector(scratch);
+
+        // normalize using median and standard deviation
+        vals.array() -= median;
+        vals.array() /= stddev;
+        return true;
+    };
+    if (!normalizeSignature(ref_interpolated) || !normalizeSignature(cur_interpolated))
+        return UNUSABLE_CORRELATION;
+
+    // search integer transverse lags
+    const ptrdiff_t L = static_cast<ptrdiff_t>(std::round(settings.max_shift_mm / dy_mm));
+
+    constexpr double nan = std::numeric_limits<double>::quiet_NaN();
+
+    // store the winning lag and its associated correlations
+    ptrdiff_t lstar = 0;
+
+    double p_lstar = -std::numeric_limits<double>::infinity();
+    double p_lstar_left = nan;
+    double p_lstar_right = nan;
+
+    // maintain the previous correlation and indicate whether
+    // the next correlation is the current maximum's right neighbor.
+    double prev = nan;
+    bool save_right_neighbor = false;
+
+    // calculate the correlations, saving the maximum lag
+    for (ptrdiff_t l = -L; l <= L; l++) {
+        const size_t offset = static_cast<size_t>(std::abs(l));
+        const size_t overlap = n - offset;
+
+        const size_t ref_start = l < 0 ? offset : 0;
+        const size_t cur_start = l > 0 ? offset : 0;
+
+        const std::span<const double> ref_overlap = std::span{ref_interpolated}.subspan(ref_start, overlap);
+        const std::span<const double> cur_overlap = std::span{cur_interpolated}.subspan(cur_start, overlap);
+
+        const double p_l = pearsonCorrelation(ref_overlap, cur_overlap);
+
+        // update the maximum correlation and its left neighbor
+        if (std::isfinite(p_l) && p_l > p_lstar) {
+            lstar = l;
+            p_lstar = p_l;
+            p_lstar_left = prev;
+            p_lstar_right = nan;
+
+            save_right_neighbor = true;
+        }
+        // save the right neighbor of the current maximum
+        else if (save_right_neighbor) {
+            p_lstar_right = p_l;
+            save_right_neighbor = false;
+        }
+
+        // preserve the immediate predecessor for the next iteration
+        prev = p_l;
+    }
+
+    // no valid correlation found
+    if (!std::isfinite(p_lstar))
+        return UNUSABLE_CORRELATION;
+    // reject insufficiently correlated registrations
+    if (p_lstar < settings.min_correlation)
+        return RigidShift{ .applied_mm = 0.0, .correlation = p_lstar };
+
+    // if p_lstar is invalid, default to the integer lag
+    double delta_lag = 0.0;
+
+    // perform parabolic subpixel refinement when possible.
+    if (std::isfinite(p_lstar_left) && std::isfinite(p_lstar_right)) {
+        const double denominator = p_lstar_left - 2.0 * p_lstar + p_lstar_right;
+
+        if (constexpr double tolerance = 8.0 * std::numeric_limits<double>::epsilon();
+            std::abs(denominator) > tolerance) {
+            const double candidate =
+                0.5 * (p_lstar_left - p_lstar_right)
+                / denominator;
+
+            if (std::isfinite(candidate) &&
+                std::abs(candidate) <= 1.0)
+                delta_lag = candidate;
+        }
+    }
+
+    return RigidShift{
+        .applied_mm = (static_cast<double>(lstar) + delta_lag) * dy_mm,
+        .correlation = p_lstar
+    };
+}
+
 std::vector<double> detail::cleanProfile(
     const Profile &profile,
     const double dx_mm,
@@ -627,12 +855,14 @@ std::vector<double> detail::cleanProfile(
 ) {
     // total number of samples to be processed
     const size_t n = profile.raw_elevation_mm.size();
+    if (n == 0)
+        return {};
 
     // copy raw values
     std::vector<double> result = profile.raw_elevation_mm;
 
     // linearly interpolate missing values
-
+    interpolateMissingValues(result);
 
     // determine the number of samples within the window length
     size_t N_s = static_cast<size_t>(std::round(settings.hampel_length_mm / dx_mm));
@@ -657,10 +887,13 @@ std::vector<double> detail::cleanProfile(
         return s_i > 0.0 && absolute_deviations.at(i) > settings.hampel_threshold * s_i;
     };
 
+    // replace isolated spikes with the median value
     for (size_t i = 1; i < n - 1; i++) {
         if (isOutlier(i) &&
             !isOutlier(i - 1) &&
             !isOutlier(i + 1))
-
+            result.at(i) = medians.at(i);
     }
+
+    return result;
 }

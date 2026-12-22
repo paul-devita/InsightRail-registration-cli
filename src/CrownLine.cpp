@@ -5,6 +5,7 @@
 #include <optional>
 
 #include "CrownLineImpl.hpp"
+#include "IRRegistration.h"
 
 using namespace CrownLine;
 
@@ -42,6 +43,65 @@ Detection CrownLine::detectCrown(
         .local = local,
         .path_y_mm = path_y_mm
     };
+}
+
+FrozenReference CrownLine::makeReference(
+    const HeightMapView &first,
+    const PathView& path,
+    const double manual_offset_mm
+) {
+    FrozenReference result{};
+
+    // resample the reference profile
+    result.accepted_y_mm = detail::resamplePath(
+        path,
+        first.width,
+        first.dx_mm
+    );
+
+    // add manual offset to every position
+    for (double& y : result.accepted_y_mm)
+        y += manual_offset_mm;
+
+    result.signature_mm = detail::representativeProfile(first);
+
+    result.dx_mm = first.dx_mm;
+    result.dy_mm = first.dy_mm;
+
+    return result;
+}
+
+AlignedReference CrownLine::alignReference(
+    const HeightMapView &current,
+    const FrozenReference &reference,
+    const Settings &settings
+) {
+    AlignedReference result{};
+
+    // calculate the representative profile of the current TIFF
+    std::vector<double> current_signature_mm = detail::representativeProfile(current);
+
+    // estimate the shift
+    result.shift = detail::estimateShift(
+        reference.signature_mm,
+        current_signature_mm,
+        current.dy_mm,
+        settings
+    );
+
+    // resample the current image
+    result.path_y_mm = detail::resamplePath(
+        PathView{ .y_mm = reference.accepted_y_mm, .dx_mm = reference.dx_mm },
+        current.width,
+        current.dx_mm
+    );
+
+    // if the shift is not 0.0, apply it to every point
+    if (result.shift.applied_mm > std::numeric_limits<double>::epsilon())
+        for (double& y : result.path_y_mm)
+            y+= result.shift.applied_mm;
+
+    return result;
 }
 
 // todo: implement optimization https://chatgpt.com/s/t_6b25a24516cc8191a0cab1fb50bdebc8
@@ -132,7 +192,7 @@ std::optional<Profile> CrownLine::extractProfile(
     result.original_valid_fraction = new_valid_ratio;
 
     // once valid, perform cleanup on the raw extracted profile
-    detail::cleanProfile(result, map.dx_mm, settings);
+    result.elevation_mm =  detail::cleanProfile(result, map.dx_mm, settings);
 
     // return the resulting profile
     return result;
