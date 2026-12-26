@@ -11,6 +11,27 @@
 
 namespace CrownLine::detail {
     /**
+     * @brief Takes the median of the vector in O(N) average time using std::nth_element.
+     *
+     * Will rearrange the elements of the vector provided, so elements will not be in the same
+     * order they were at the start of the function.
+     *
+     * @param v vector of double precision floating point values to take the median of.
+     * @return The median of the vector.
+     */
+    double medianOfVector(std::vector<double>& v) noexcept;
+
+    /**
+     * @brief Interpolates values between valid points within the input vector. Leading invalid values within
+     *        the vector are replaced by the first valid value, and trailing invalid values are replaced by the
+     *        last valid value.
+     *
+     * @param[in,out] v input vector containing at least 2 valid, finite points. Contains interpolated
+     *                    values after the function completes.
+     */
+    void interpolateMissingValues(std::vector<double>& v) noexcept;
+
+    /**
      * @brief Collapse the map along the rail by taking a finite-only median along the y-axis.
      * @param map Valid calibrated map.
      * @return One height per y-coordinate; NaN if that whole column is missing.
@@ -97,27 +118,6 @@ namespace CrownLine::detail {
      * @return Cleaned elevation vector.
      */
     [[nodiscard]] std::vector<double> cleanProfile(const Profile& profile, double dx_mm, const Settings& settings);
-
-    /**
-     * @brief Takes the median of the vector in O(N) average time using std::nth_element.
-     *
-     * Will rearrange the elements of the vector provided, so elements will not be in the same
-     * order they were at the start of the function.
-     *
-     * @param v vector of double precision floating point values to take the median of.
-     * @return The median of the vector.
-     */
-    double medianOfVector(std::vector<double>& v);
-
-    /**
-     * @brief Interpolates values between valid points within the input vector. Leading invalid values within
-     *        the vector are replaced by the first valid value, and trailing invalid values are replaced by the
-     *        last valid value.
-     *
-     * @param[in,out] vec input vector containing at least 2 valid, finite points. Contains interpolated
-     *                    values after the function completes.
-     */
-    void interpolateMissingValues(std::vector<double>& vec) noexcept;
 
     /**
      * @brief Detect the global crown, accepted local vertices, and final transverse path.
