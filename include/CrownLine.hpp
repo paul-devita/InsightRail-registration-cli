@@ -10,7 +10,7 @@ namespace CrownLine {
 
     /**
      * @brief Detect the first crown line, freeze it and measure the reference TOR profile.
-     * @param scan Calibrated first scan, aligned to the rail and cropped to the common AOI.
+     * @param map Calibrated first scan, aligned to the rail and cropped to the common AOI.
      * @param settings Detection, smoothing, band extraction and cleanup parameters.
      * @param manual_offset_mm Signed displacement added once to the detected y positions.
      * @pre scan.data owns at least scan.width * scan.height contiguous doubles.
@@ -21,14 +21,14 @@ namespace CrownLine {
      *       alternate_crown_extraction is enabled. The caller's settings are unchanged.
      */
     [[nodiscard]] std::optional<FirstScanResult> detectFirstCrownLine(
-        const LaserData& scan,
+        const HeightMapView& map,
         const Settings& settings = {},
         double manual_offset_mm = 0.0
     );
 
     /**
      * @brief Align the first scan's accepted crown line and measure the current TOR profile.
-     * @param scan Calibrated scan in the same physical AOI and orientation as the first.
+     * @param map Calibrated scan in the same physical AOI and orientation as the first.
      * @param reference Original reference returned by detectFirstScan. Reuse it for every scan.
      * @param settings Registration, band extraction and cleanup parameters.
      * @pre scan.data owns at least scan.width * scan.height contiguous doubles.
@@ -40,7 +40,7 @@ namespace CrownLine {
      *       x spacing is allowed. Only the path moves. Measurements use the band median.
      */
     [[nodiscard]] std::optional<SubsequentScanResult> detectSubsequentCrownLine(
-        const LaserData& scan,
+        const HeightMapView& map,
         const FrozenReference& reference,
         const Settings& settings = {}
     );

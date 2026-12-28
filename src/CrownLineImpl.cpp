@@ -9,6 +9,7 @@
 #include <vector>
 #include <span>
 #include <iostream>
+#include <iterator>
 
 #include <eigen3/Eigen/Core>
 #include <Eigen/QR>
@@ -29,7 +30,7 @@ double detail::medianOfVector(std::vector<double>& v) noexcept {
     );
     const double upper = v.at(middle);
 
-    // if the width is even, find the maximum within [0, mid) and average them
+    // if the number of supplied samples is even, find the maximum within [0, mid) and average them
     if (v.size() % 2 == 0) {
         const double lower = *std::ranges::max_element(
             v.begin(),
@@ -55,9 +56,12 @@ void detail::interpolateMissingValues(std::vector<double>& v) noexcept {
         if (std::isfinite(v.at(i1))) {
             // fill in preceding values with the nearest value, which is the value at i1
             std::ranges::fill(v.begin(), v.begin() + i1, v.at(i1));
-            break;
+            goto found_valid_value;
         }
+    // no valid value found, so no work to be done
+    return;
 
+    found_valid_value:
     // interpolate each point
     for (size_t i2 = i1 + 1; i2 < v.size(); i2++) {
         if (!std::isfinite(v.at(i2)))
@@ -76,9 +80,30 @@ void detail::interpolateMissingValues(std::vector<double>& v) noexcept {
     std::ranges::fill(v.begin() + i1 + 1, v.end(), v.at(i1));
 }
 
+static void validateHeightMap(const HeightMapView& map) {
+    if (map.width == 0 || map.height == 0)
+        throw std::invalid_argument(
+            "height map dimensions must be nonzero"
+        );
+
+    if (map.width > map.data.size() / map.height)
+        throw std::invalid_argument(
+            "height map buffer is smaller than its dimensions"
+        );
+
+    if (!std::isfinite(map.dx_mm) || map.dx_mm <= 0.0 ||
+        !std::isfinite(map.dy_mm) || map.dy_mm <= 0.0)
+        throw std::invalid_argument(
+            "height map spacings must be finite and positive"
+        );
+}
+
 std::vector<double> detail::representativeProfile(
     const HeightMapView& map
 ) {
+    // validate the height map
+    validateHeightMap(map);
+
     // result vector, with height elements
     std::vector<double> result;
     result.reserve(map.height);
@@ -88,7 +113,7 @@ std::vector<double> detail::representativeProfile(
     scratch.reserve(map.width); // reserve longitudinal amount of elements within the vector
 
     // keep y direction fixed, and find the median along the x-axis of the rail
-    for (size_t y = 0; y < map.height; y++) { // todo: modify this to work with an AOI rather than the whole image
+    for (size_t y = 0; y < map.height; y++) {
         // clear the vector
         scratch.clear();
 
@@ -120,10 +145,12 @@ std::vector<double> detail::representativeProfile(
     if (j_0 >= representative_mm.size())
         throw std::invalid_argument("index corresponding to maximum height exceeds representative profile size");
     // ensure global half width is non-zero and positive
-    if (!std::isfinite(settings.global_half_width_mm)
-        || std::abs(settings.global_half_width_mm) <= std::numeric_limits<double>::epsilon()
-        || settings.global_half_width_mm < 0 )
-        throw std::invalid_argument("global half width must be positive, non-zero, and finite");
+    if (!std::isfinite(settings.global_half_width_mm) ||
+        settings.global_half_width_mm <= 0.0)
+        throw std::invalid_argument("global half width must be finite and positive");
+    // ensure dy_mm is strictly positive and finite
+    if (!std::isfinite(dy_mm) || dy_mm <= 0.0)
+        throw std::invalid_argument("per-pixel y-displacement must be finite and strictly positive");
 
     const double center_index = (static_cast<double>(representative_mm.size()) - 1.0) / 2.0;
 
@@ -138,11 +165,11 @@ std::vector<double> detail::representativeProfile(
             (expand_fit || std::abs(offset_pixels) * dy_mm <= settings.global_half_width_mm))
         {
             const double y_mm = (static_cast<double>(j) - center_index) * dy_mm;
-            // add z to z matrix
-            result.push_back({.y_mm = y_mm, .z_mm = z});
+            // add the point to the result vector
+            result.push_back(PointYZ{.y_mm = y_mm, .z_mm = z});
         }
 
-    // if the amount of samples are less than the minimum, re-run with expand_fit=true
+    // if the amount of samples is less than the minimum, re-run with expand_fit=true
     const bool insufficient_samples = result.size() < settings.min_fit_samples;
     if (!expand_fit && insufficient_samples) {
         // release memory of old vectors
@@ -153,7 +180,7 @@ std::vector<double> detail::representativeProfile(
     if (expand_fit && insufficient_samples)
         throw std::runtime_error("insufficient transverse height samples after expanding fit");
 
-    // if we have sufficient samples, return the two vectors
+    // if we have sufficient samples, return the vector
     return result;
 }
 
@@ -166,15 +193,15 @@ QuadraticFit detail::fitQuadratic(
     // verify there are sufficient samples
     if (samples.size() < 3)
         throw std::invalid_argument("quadratic fit requires at least 3 samples");
-    // verify max irls iterations is non-zero
+    // verify max IRLS iterations is non-zero
     if (settings.max_irls_iterations == 0)
-        throw std::invalid_argument("maximum irls iterations must be non-zero");
+        throw std::invalid_argument("maximum IRLS iterations must be non-zero");
     // verify huber threshold is strictly positive
-    if (!std::isfinite(settings.huber_threshold) || settings.huber_threshold <= std::numeric_limits<double>::epsilon())
+    if (!std::isfinite(settings.huber_threshold) || settings.huber_threshold <= 0.0)
         throw std::invalid_argument("huber threshold must be finite and strictly positive");
-    // verify that the irls tolerance is positive or 0
+    // verify that the irls tolerance is nonnegative and finite
     if (!std::isfinite(settings.irls_tolerance) || settings.irls_tolerance < 0.0)
-        throw std::invalid_argument("IRLS tolerance must be finite and positive");
+        throw std::invalid_argument("IRLS tolerance must be finite and nonnegative");
 
     // samples participating in the fit
     const Eigen::Index n = static_cast<Eigen::Index>(samples.size());
@@ -184,8 +211,12 @@ QuadraticFit detail::fitQuadratic(
 
     for (Eigen::Index j = 0; j < n; j++) {
         const auto& [y_mm, z_mm] = samples[j];
+        const double y_squared = y_mm * y_mm;
+        if (!std::isfinite(y_squared) || !std::isfinite(z_mm))
+            throw std::invalid_argument("quadratic fitting requires finite coordinates");
+
         z(j) = z_mm;
-        X(j, 0) = y_mm * y_mm;
+        X(j, 0) = y_squared;
         X(j, 1) = y_mm;
         X(j, 2) = 1.0;
     }
@@ -217,6 +248,8 @@ QuadraticFit detail::fitQuadratic(
         // perform calculation to find each r_k
         r_k = z;
         r_k.noalias() -= X * beta_k;
+        if (!r_k.allFinite())
+            throw std::runtime_error("quadratic fitting produced nonfinite residuals");
 
         // calculate the median residual
         std::ranges::copy(residuals, scratch.begin()); // copy residuals into scratch vector
@@ -245,7 +278,7 @@ QuadraticFit detail::fitQuadratic(
         // (4.3) weighted least-squares update
         Eigen::Map<Eigen::VectorXd> weighted_z(residuals.data(), n);
 
-        // scale each X and z row by the corresponding weight
+        // scale each X and z row by the square root of the corresponding weight
         for (Eigen::Index j = 0; j < n; ++j) {
             const double scale = std::sqrt(scratch.at(static_cast<size_t>(j))); // scratch contains huber weights
             weighted_X.row(j) = scale * X.row(j);
@@ -317,9 +350,13 @@ GlobalCrown detail::locateGlobalCrown(
     const double dy_mm,
     const Settings &settings
 ) {
+    // ensure dy_mm is strictly positive and finite
+    if (!std::isfinite(dy_mm) || dy_mm <= 0.0)
+        throw std::invalid_argument("per-pixel y-displacement must be finite and strictly positive");
     // ensure the near flat curvature cutoff is non-zero
-    if (settings.near_flat_curvature_cutoff < 0.0)
-        throw std::invalid_argument("near flat curvature cutoff must be positive or zero");
+    if (!std::isfinite(settings.near_flat_curvature_cutoff) ||
+        settings.near_flat_curvature_cutoff < 0.0)
+        throw std::invalid_argument("near flat curvature cutoff must be finite and nonnegative");
 
     GlobalCrown result{};
 
@@ -351,27 +388,37 @@ GlobalCrown detail::locateGlobalCrown(
         result.fit = std::nullopt;
     }
 
-    PointYZ peak;
-    bool used_discrete_peak = false;
-    // apply fallback rules if applicable
-    if (result.fit == std::nullopt ||
-        result.fit.value().a >= 0.0 ||
-        std::abs(result.fit.value().a) <= settings.near_flat_curvature_cutoff) { // todo: add AOI extent check
-        const double center_index = (static_cast<double>(representative_mm.size()) - 1.0) / 2.0;
-        const double y_mm = (static_cast<double>(j_0) - center_index) * dy_mm;
-        result.peak = {.y_mm = y_mm, .z_mm = max_z};
-        used_discrete_peak = true;
-    }
-    // otherwise, use the fit to determine the peak
-    else {
-        const QuadraticFit& qf = result.fit.value();
-        result.peak = {
-            .y_mm = - qf.b / (2 * qf.a),
-            .z_mm = qf.c - (qf.b * qf.b) / (4 * qf.a)
-        };
-    }
+    const double center_index = static_cast<double>(representative_mm.size() - 1) / 2.0;
+    const double y_limit = center_index * dy_mm;
 
-    result.used_discrete_peak = used_discrete_peak;
+    // default to the measured discrete maximum
+    result.peak = PointYZ{
+        .y_mm = (static_cast<double>(j_0) - center_index) * dy_mm,
+        .z_mm = max_z
+    };
+    result.used_discrete_peak = true;
+
+    // accept the fitted vertex only if all criteria pass
+    if (result.fit && result.fit->a < -settings.near_flat_curvature_cutoff) {
+        const QuadraticFit& qf = result.fit.value();
+        const double y_apex = -qf.b / (2.0 * qf.a);
+        const double z_apex = std::fma( // fused multiply-add to maximize precision
+            0.5 * qf.b,
+            y_apex,
+            qf.c
+        );
+
+        // if both coordinates are finite and the point is within the AOI
+        if (std::isfinite(y_apex) &&
+            std::isfinite(z_apex) &&
+            std::abs(y_apex) <= y_limit) {
+            result.peak = {
+                .y_mm = y_apex,
+                .z_mm = z_apex
+            };
+            result.used_discrete_peak = false;
+        }
+    }
 
     // return the global crown result
     return result;
@@ -383,15 +430,31 @@ LocalCrown detail::locateLocalCrown(
     const double global_y_mm,
     const Settings& settings
 ) {
+    // ensure dy_mm is strictly positive and finite
+    if (!std::isfinite(dy_mm) || dy_mm <= 0.0)
+        throw std::invalid_argument("per-pixel y-displacement must be finite and strictly positive");
+    // ensure global_y_mm is finite
+    if (!std::isfinite(global_y_mm))
+        throw std::invalid_argument("global crown line y value must be finite");
+
     // ensure the local half width is positive and non-zero
-    if (settings.local_half_width_mm < 0.0)
-        throw std::invalid_argument("local half width must be positive");
+    if (!std::isfinite(settings.local_half_width_mm) ||
+        settings.local_half_width_mm <= 0.0)
+        throw std::invalid_argument("local half width must be finite and positive");
     // ensure the near flat curvature cutoff is positive
-    if (settings.near_flat_curvature_cutoff < 0.0)
-        throw std::invalid_argument("near flat curvature cutoff must be positive");
+    if (!std::isfinite(settings.near_flat_curvature_cutoff) ||
+        settings.near_flat_curvature_cutoff < 0.0)
+        throw std::invalid_argument("curvature cutoff must be finite and nonnegative");
     // ensure the max local deviation is positive
-    if (settings.max_local_deviation_mm < 0.0)
-        throw std::invalid_argument("max local deviation must be positive");
+    if (!std::isfinite(settings.max_local_deviation_mm) ||
+        settings.max_local_deviation_mm < 0.0)
+        throw std::invalid_argument("maximum local deviation must be finite and nonnegative");
+    // ensure the minimum accepted R-squared is finite
+    if (!std::isfinite(settings.min_local_r_squared))
+        throw std::invalid_argument("minimum local R-squared must be finite");
+    // ensure we accept at least 3 samples
+    if (settings.min_fit_samples < 3)
+        throw std::invalid_argument("minimum fit samples must be at least three");
 
     const double center_index = (static_cast<double>(transverse_station_mm.size()) - 1.0) / 2.0;
     std::vector<PointYZ> samples;
@@ -402,12 +465,12 @@ LocalCrown detail::locateLocalCrown(
         // retain the sample if it is within the local half width
         if (const double diff = std::abs(y_mm - global_y_mm);
             diff <= settings.local_half_width_mm)
-            if (const double z = transverse_station_mm[y]; isfinite(z))
+            if (const double z = transverse_station_mm[y]; std::isfinite(z))
                 samples.push_back({.y_mm = y_mm, .z_mm = z});
     }
 
     // CRITERION 1: if we do not find the required amount of samples, report the amount we found and return
-    if (samples.size() <= settings.min_fit_samples)
+    if (samples.size() < settings.min_fit_samples)
         return {
             .valid_samples = samples.size(),
             .fit = std::nullopt,
@@ -428,75 +491,45 @@ LocalCrown detail::locateLocalCrown(
         };
     }
 
-    // CRITERION 2: ensure that a is negative and outside of the near flat curvature cutoff
-    if (quadratic_fit->a >= 0.0 || std::abs(quadratic_fit->a) <= settings.near_flat_curvature_cutoff)
-        return {
-            .valid_samples = samples.size(),
-            .fit = std::nullopt,
-            .peak = std::nullopt
-        };
-
-    // calculate the mean z value of the samples and the maximum absolute value z
-    double sum = 0;
-    double max_abs_z = 0;
-    for (const auto& [_, z] : samples) {
-        sum += z;
-        if (const double z_abs = std::abs(z); z_abs > max_abs_z)
-            max_abs_z = z_abs;
-    }
-    const double z_bar = sum / static_cast<double>(samples.size());
-
-    // calculate R^2
-    double sse = 0;
-    double sst = 0;
-    // for each sample, accumulate sum of squares error (SSE) and and total sum of squares (SST)
-    for (const auto& [y, z] : samples) {
-        const double z_hat = quadratic_fit->a * (y * y) + quadratic_fit->b * y + quadratic_fit->c;
-        const double sse_diff = z - z_hat;
-        const double sst_diff = z - z_bar;
-        sse += sse_diff * sse_diff;
-        sst += sst_diff * sst_diff;
-    }
-    // set a scale to ensure we do not divide by 0 or a very small number
-    const double scale = (std::max)(1.0, max_abs_z);
-    const double tolerance = std::numeric_limits<double>::epsilon() * scale;
-
-    // CRITERION 3: ensure that the R^2 value is finite
-    if (const double sst_threshold = samples.size() * tolerance * tolerance;
-        sst <= sst_threshold)
-        return {
-            .valid_samples = samples.size(),
-            .fit = std::nullopt,
-            .peak = std::nullopt
-        };
-
-    // CRITERION 4: ensure R^2 is above the minimum threshold
-    if (const double r_squared = 1.0 - sse / sst; r_squared < settings.min_local_r_squared)
-        return {
-            .valid_samples = samples.size(),
-            .fit = std::nullopt,
-            .peak = std::nullopt
-        };
-
-    // calculate the unconstrained local crown position
-    const double y_apex = - quadratic_fit->b / (2.0 * quadratic_fit->a);
-    // CRITERION 5: ensure the y_apex deviation from the global y position is within the threshold
-    if (std::abs(y_apex - global_y_mm) > settings.max_local_deviation_mm)
-        return {
-            .valid_samples = samples.size(),
-            .fit = std::nullopt,
-            .peak = std::nullopt
-        };
-
-    // calculate the associated apex height value
-    const double z_apex = quadratic_fit->c - (quadratic_fit->b * quadratic_fit->b) / (4.0 * quadratic_fit->a);
-
-    // return the calculated fit and apex
-    return {
+    // preserve the calculated quadratic fit
+    LocalCrown result{
         .valid_samples = samples.size(),
         .fit = quadratic_fit,
-        .peak = PointYZ{ .y_mm = y_apex, .z_mm = z_apex }
+        .peak = std::nullopt
     };
+    const QuadraticFit& qf = quadratic_fit.value();
+
+    // (5.3) require a sufficiently concave quadratic
+    if (qf.a >= -settings.near_flat_curvature_cutoff)
+        return result;
+
+    // (5.3) require a finite and sufficiently high R-squared
+    if (!qf.r_squared ||
+        !std::isfinite(qf.r_squared.value()) ||
+        qf.r_squared.value() < settings.min_local_r_squared)
+        return result;
+
+    // calculate the fitted vertex
+    const double y_apex = -qf.b / (2.0 * qf.a);
+    // (5.3) enforce lateral admissibility
+    if (!std::isfinite(y_apex) ||
+        std::abs(y_apex - global_y_mm) > settings.max_local_deviation_mm)
+        return result;
+    const double z_apex = std::fma(
+        0.5 * qf.b,
+        y_apex,
+        qf.c
+    );
+    if (!std::isfinite(z_apex))
+        return result;
+
+    // all acceptance criteria have passed
+    result.peak = PointYZ{
+        .y_mm = y_apex,
+        .z_mm = z_apex
+    };
+
+    return result;
 }
 
 /**
@@ -532,25 +565,25 @@ template<typename Range, typename GetValue = std::identity>
     if (n == 0)
         return {};
 
-    // Limit the half-window to the available longitudinal extent.
+    // limit the half-window to the available longitudinal extent
     H = (std::min)(H, n - 1);
 
-    // Initialize all output values as undefined.
+    // initialize all output values as undefined
     std::vector<double> result(
         n,
         std::numeric_limits<double>::quiet_NaN()
     );
 
-    // Reserve storage for the largest possible window.
+    // reserve storage for the largest possible window
     std::vector<double> window;
     window.reserve(H >= n / 2 ? n : 2 * H + 1);
 
-    // Extract the scalar value at the specified index.
+    // extract the scalar value at the specified index
     const auto valueAt = [&](size_t k) -> double {
         return std::invoke(getValue, values[k]);
     };
 
-    // Insert a finite value while maintaining sorted order.
+    // insert a finite value while maintaining sorted order
     const auto insert = [&](const size_t k) {
         if (const double value = valueAt(k); std::isfinite(value)) {
             const auto pos =
@@ -560,13 +593,13 @@ template<typename Range, typename GetValue = std::identity>
         }
     };
 
-    // Prepopulate the initial window.
+    // prepopulate the initial window
     for (size_t k = 0; k < H; ++k)
         insert(k);
 
-    // Advance the sliding window longitudinally.
+    // advance the sliding window longitudinally
     for (size_t i = 0; i < n; ++i) {
-        // Remove the value leaving the window.
+        // remove the value leaving the window
         if (i > H)
             if (const double value = valueAt(i - H - 1); std::isfinite(value)) {
                 const auto pos =
@@ -575,15 +608,15 @@ template<typename Range, typename GetValue = std::identity>
                 window.erase(pos);
             }
 
-        // Insert the value entering the window.
+        // insert the value entering the window
         if (H < n - i)
             insert(i + H);
 
-        // Preserve NaN for empty windows.
+        // preserve NaN for empty windows
         if (window.empty())
             continue;
 
-        // Retrieve the median from the sorted window.
+        // retrieve the median from the sorted window
         const size_t mid = window.size() / 2;
 
         // set the correct y value in result
@@ -595,15 +628,50 @@ template<typename Range, typename GetValue = std::identity>
     return result;
 }
 
+[[nodiscard]] static size_t calculateHalfWindow(
+    const double length_mm,
+    const double dx_mm,
+    const size_t min_samples,
+    const size_t n
+) {
+    if (!std::isfinite(length_mm) || length_mm < 0.0)
+        throw std::invalid_argument("window length must be finite and nonnegative");
+    if (!std::isfinite(dx_mm) || dx_mm <= 0.0)
+        throw std::invalid_argument("longitudinal spacing must be finite and positive");
+
+    if (n < 2)
+        return 0;
+
+    const double half_window = std::round(length_mm / dx_mm) / 2.0;
+
+    // if the half window size exceeds the sample count, return the sample count
+    if (half_window >= static_cast<double>(n - 1))
+        return n - 1;
+
+    const size_t H = (std::max)(
+        min_samples / 2,
+        static_cast<size_t>(half_window)
+    );
+
+    return (std::min)(H, n - 1);
+}
+
 std::vector<double> detail::smoothTrajectory(
     const std::span<const LocalCrown> local,
     const double dx_mm,
     const double global_y_mm,
     const Settings& settings
 ) {
+    // ensure dx_mm is strictly positive and finite
+    if (!std::isfinite(dx_mm) || dx_mm <= 0.0)
+        throw std::invalid_argument("per-pixel x-displacement must be finite and strictly positive");
+    // ensure global_y_mm is finite
+    if (!std::isfinite(global_y_mm))
+        throw std::invalid_argument("global crown line y value must be finite");
+
     // ensure that the max local deviation is positive
-    if (settings.max_local_deviation_mm < 0.0)
-        throw std::invalid_argument("maximum local deviation must be positive");
+    if (!std::isfinite(settings.max_local_deviation_mm) || settings.max_local_deviation_mm < 0.0)
+        throw std::invalid_argument("maximum local deviation must be finite and positive");
 
     // (6.4) use a constant trajectory if follow crown is disabled
     if (!settings.follow_crown)
@@ -621,14 +689,12 @@ std::vector<double> detail::smoothTrajectory(
         return std::vector<double>(local.size(), global_y_mm);
 
     // (6.1) Determine the longitudinal smoothing window
-    size_t N_s = (std::max)(
-        settings.min_smoothing_sample_count,
-        static_cast<size_t>(std::round(settings.smoothing_length_mm / dx_mm))
+    const size_t H = calculateHalfWindow(
+    settings.smoothing_length_mm,
+    dx_mm,
+    settings.min_smoothing_sample_count,
+    local.size()
     );
-    if (N_s % 2 == 0) N_s++;
-
-    // define the half window size
-    const size_t H = N_s / 2;
 
     // (6.2) Perform longitudinal median filtering
     std::vector<double> y_tildes = slidingMedian(
@@ -731,8 +797,7 @@ std::vector<double> detail::resamplePath(
  * @param a First sequence of overlapping elevations.
  * @param b Second sequence of overlapping elevations.
  *
- * @return Pearson correlation, or std::nullopt when
- *         correlation is undefined.
+ * @return Pearson correlation, or NaN when correlation is undefined.
  */
 static double pearsonCorrelation(
     const std::span<const double> a,
@@ -776,32 +841,37 @@ RigidShift detail::estimateShift(
     const double dy_mm,
     const Settings &settings
 ) {
-    // todo: address concern about lag
-
     // aligned reference returned on failure
     constexpr RigidShift UNUSABLE_CORRELATION = {
         .applied_mm = 0.0, // indicates that the correlation is unusable
         .correlation = std::nullopt
     };
 
+    // ensure dy_mm is strictly positive and finite
+    if (!std::isfinite(dy_mm) || dy_mm <= 0.0)
+        throw std::invalid_argument("per-pixel y-displacement must be finite and strictly positive");
+
     // ensure the maximum shift is positive
     if (!std::isfinite(settings.max_shift_mm) || settings.max_shift_mm < 0.0)
-        throw std::invalid_argument("maximum shift must be positive and finite");
+        throw std::invalid_argument("maximum shift must be nonnegative and finite");
     // ensure the minimum correlation is finite
-    if (!std::isfinite(settings.min_correlation))
-        throw std::invalid_argument("minimum correlation must be finite");
+    if (!std::isfinite(settings.min_correlation) ||
+        settings.min_correlation < -1.0 ||
+        settings.min_correlation > 1.0)
+        throw std::invalid_argument("minimum correlation must be finite and within [-1, 1]");
     // ensure that the two profiles have the same longitudinal extent
     if (reference_mm.size() != current_mm.size())
-        throw std::invalid_argument("current height map and reference profile have different longitudinal extents");
+        throw std::invalid_argument("current height map and reference profile have different transverse sample counts");
 
+    const auto hasTwoValidSamples = [](const std::span<const double>& v) -> bool {
+        size_t count = 0;
+        for (const double& d : v)
+            if (std::isfinite(d) && ++count == 2)
+                return true;
+        return false;
+    };
     // ensure there are at least 2 valid points before interpolation
-    size_t current_valid_count = 0;
-    for (const double& c : current_mm) {
-        current_valid_count += static_cast<size_t>(std::isfinite(c));
-        if (current_valid_count >= 2)
-            break;
-    }
-    if (current_valid_count < 2)
+    if (!hasTwoValidSamples(reference_mm) || !hasTwoValidSamples(current_mm))
         return UNUSABLE_CORRELATION;
 
     // amount of samples
@@ -830,7 +900,7 @@ RigidShift detail::estimateShift(
             (vals.array() - mean).square().mean()
         );
         // ensure that the stddev is non-zero
-        if (std::abs(stddev) <= std::numeric_limits<double>::epsilon())
+        if (!std::isfinite(stddev) || std::abs(stddev) <= std::numeric_limits<double>::epsilon())
             return false;
 
         // copy the vector to preserve order after median calculation
@@ -846,16 +916,27 @@ RigidShift detail::estimateShift(
         return UNUSABLE_CORRELATION;
 
     // search integer transverse lags
-    const ptrdiff_t L = static_cast<ptrdiff_t>(std::round(settings.max_shift_mm / dy_mm));
+    // max lag that preserves at least two overlapping samples
+    constexpr std::ptrdiff_t MIN_OVERLAP = 3;
+    const std::ptrdiff_t max_lag = (std::max)(
+        std::ptrdiff_t{0},
+        std::ssize(ref_interpolated) - MIN_OVERLAP
+    );
+    // max lag requested by the user
+    const double requested = std::round(settings.max_shift_mm / dy_mm);
+    // restrict the search to valid overlapping regions
+    const std::ptrdiff_t L = requested < static_cast<double>(max_lag)
+        ? static_cast<std::ptrdiff_t>(requested)
+        : max_lag;
 
     constexpr double nan = std::numeric_limits<double>::quiet_NaN();
 
     // store the winning lag and its associated correlations
-    ptrdiff_t lstar = 0;
+    ptrdiff_t l_star = 0;
 
-    double p_lstar = -std::numeric_limits<double>::infinity();
-    double p_lstar_left = nan;
-    double p_lstar_right = nan;
+    double p_l_star = -std::numeric_limits<double>::infinity();
+    double p_l_star_left = nan;
+    double p_l_star_right = nan;
 
     // maintain the previous correlation and indicate whether
     // the next correlation is the current maximum's right neighbor.
@@ -876,17 +957,21 @@ RigidShift detail::estimateShift(
         const double p_l = pearsonCorrelation(ref_overlap, cur_overlap);
 
         // update the maximum correlation and its left neighbor
-        if (std::isfinite(p_l) && p_l > p_lstar) {
-            lstar = l;
-            p_lstar = p_l;
-            p_lstar_left = prev;
-            p_lstar_right = nan;
+        constexpr double tie_tolerance = 8.0 * std::numeric_limits<double>::epsilon();
+        if (const bool tied = std::abs(p_l - p_l_star) <= tie_tolerance;
+                std::isfinite(p_l) &&
+                (tied ? std::abs(l) < std::abs(l_star)
+                      : p_l > p_l_star)) {
+            l_star = l;
+            p_l_star = p_l;
+            p_l_star_left = prev;
+            p_l_star_right = nan;
 
             save_right_neighbor = true;
         }
         // save the right neighbor of the current maximum
         else if (save_right_neighbor) {
-            p_lstar_right = p_l;
+            p_l_star_right = p_l;
             save_right_neighbor = false;
         }
 
@@ -895,23 +980,23 @@ RigidShift detail::estimateShift(
     }
 
     // no valid correlation found
-    if (!std::isfinite(p_lstar))
+    if (!std::isfinite(p_l_star))
         return UNUSABLE_CORRELATION;
     // reject insufficiently correlated registrations
-    if (p_lstar < settings.min_correlation)
-        return RigidShift{ .applied_mm = 0.0, .correlation = p_lstar };
+    if (p_l_star < settings.min_correlation)
+        return RigidShift{ .applied_mm = 0.0, .correlation = p_l_star };
 
-    // if p_lstar is invalid, default to the integer lag
+    // if p_l_star is invalid, default to the integer lag
     double delta_lag = 0.0;
 
     // perform parabolic subpixel refinement when possible.
-    if (std::isfinite(p_lstar_left) && std::isfinite(p_lstar_right)) {
-        const double denominator = p_lstar_left - 2.0 * p_lstar + p_lstar_right;
+    if (std::isfinite(p_l_star_left) && std::isfinite(p_l_star_right)) {
+        const double denominator = p_l_star_left - 2.0 * p_l_star + p_l_star_right;
 
         if (constexpr double tolerance = 8.0 * std::numeric_limits<double>::epsilon();
             std::abs(denominator) > tolerance) {
             const double candidate =
-                0.5 * (p_lstar_left - p_lstar_right)
+                0.5 * (p_l_star_left - p_l_star_right)
                 / denominator;
 
             if (std::isfinite(candidate) &&
@@ -921,8 +1006,8 @@ RigidShift detail::estimateShift(
     }
 
     return RigidShift{
-        .applied_mm = (static_cast<double>(lstar) + delta_lag) * dy_mm,
-        .correlation = p_lstar
+        .applied_mm = (static_cast<double>(l_star) + delta_lag) * dy_mm,
+        .correlation = p_l_star
     };
 }
 
@@ -931,14 +1016,16 @@ std::vector<double> detail::cleanProfile(
     const double dx_mm,
     const Settings &settings
 ) {
-    // todo: address concern about replacing isolated candidates with median
+    // ensure dx_mm is strictly positive and finite
+    if (!std::isfinite(dx_mm) || dx_mm <= 0.0)
+        throw std::invalid_argument("per-pixel x-displacement must be finite and strictly positive");
 
-    // ensure the hampel length is positive and finite
+    // ensure the Hampel length is positive and finite
     if (settings.hampel_length_mm < 0.0 || !std::isfinite(settings.hampel_length_mm))
-        throw std::invalid_argument("hampel length must be finite and positive");
-    // ensure the hampel threshold is positive and finite
+        throw std::invalid_argument("Hampel length must be finite and positive");
+    // ensure the Hampel threshold is positive and finite
     if (settings.hampel_threshold < 0.0 || !std::isfinite(settings.hampel_threshold))
-        throw std::invalid_argument("hampel threshold must be finite and positive");
+        throw std::invalid_argument("Hampel threshold must be finite and positive");
 
     // total number of samples to be processed
     const size_t n = profile.raw_elevation_mm.size();
@@ -951,20 +1038,21 @@ std::vector<double> detail::cleanProfile(
     // linearly interpolate missing values
     interpolateMissingValues(result);
 
-    // determine the number of samples within the window length
-    size_t N_s = static_cast<size_t>(std::round(settings.hampel_length_mm / dx_mm));
-    if (N_s % 2 == 0) N_s++;
-
     // define the half window size
-    const size_t H = N_s / 2;
+    const size_t H = calculateHalfWindow(
+        settings.hampel_length_mm,
+        dx_mm,
+        1,
+        n
+    );
 
     // determine the medians using general sliding median function
-    const std::vector<double> medians = slidingMedian(profile.raw_elevation_mm, H);
+    const std::vector<double> medians = slidingMedian(result, H);
 
     // create vector of absolute deviations
     std::vector<double> absolute_deviations(n);
     for (size_t i = 0; i < n; i++)
-        absolute_deviations.at(i) = std::abs(profile.raw_elevation_mm.at(i) - medians.at(i));
+        absolute_deviations.at(i) = std::abs(result.at(i) - medians.at(i));
 
     // create vector of median absolute deviations
     const std::vector<double> mads = slidingMedian(absolute_deviations, H);
@@ -990,6 +1078,12 @@ Detection detail::detectCrown(
     const std::span<const double> representative_mm,
     const Settings& settings
 ) {
+    // validate the height map
+    validateHeightMap(map);
+    // ensure profile and map have the same relevant dimensions
+    if (representative_mm.size() != map.height)
+        throw std::invalid_argument("representative profile length must match the transverse sample count");
+
     Detection result{};
 
     // using the profile, calculate the global crown
@@ -1005,20 +1099,19 @@ Detection detail::detectCrown(
     // reusable storage for a single transverse station
     std::vector<double> scratch(map.height);
 
-    // calculate the local crown at each longitudinal position'
+    // calculate the local crown at each longitudinal position
     for (size_t x = 0; x < map.width; x++) {
         // hold x constant and collect all transverse samples
         for (size_t y = 0; y < map.height; y++)
             scratch.at(y) = map.data[y * map.width + x];
         // calculate and store the local crown
-        result.local.push_back(
-            locateLocalCrown(
+        const LocalCrown local_crown = locateLocalCrown(
                 scratch,
                 map.dy_mm,
                 y_global,
                 settings
-            )
         );
+        result.local.push_back(local_crown);
     }
 
     // smooth the trajectory or fall back to the global crown
@@ -1033,10 +1126,37 @@ Detection detail::detectCrown(
 }
 
 AlignedReference detail::alignReference(
-    const HeightMapView &current,
-    const FrozenReference &reference,
-    const Settings &settings
+    const HeightMapView& current,
+    const FrozenReference& reference,
+    const Settings& settings
 ) {
+    // ensure the pixel displacements are valid and match between frozen reference and current height map
+    if (constexpr double relative_tolerance = 1e-9; !std::isfinite(reference.dy_mm) ||
+                                                    !std::isfinite(current.dy_mm) ||
+                                                    reference.dy_mm <= 0.0 ||
+                                                    current.dy_mm <= 0.0 ||
+                                                    std::abs(reference.dy_mm - current.dy_mm) >
+                                                    relative_tolerance * (std::max)(
+                                                        reference.dy_mm,
+                                                        current.dy_mm
+                                                    ))
+        throw std::invalid_argument("reference and current transverse spacings must match");
+
+    // validate the height map
+    validateHeightMap(current);
+
+    // ensure the reference trajectory is non-empty
+    if (reference.accepted_y_mm.empty())
+        throw std::invalid_argument(
+            "accepted reference trajectory cannot be empty"
+        );
+    // ensure all positions of the reference trajectory are valid
+    if (!std::ranges::all_of(
+            reference.accepted_y_mm,
+            [](const double& y) { return std::isfinite(y); }
+        ))
+        throw std::invalid_argument("accepted reference trajectory must contain finite positions");
+
     AlignedReference result{};
 
     // calculate the representative profile of the current TIFF
@@ -1050,7 +1170,8 @@ AlignedReference detail::alignReference(
         settings
     );
 
-    // resample the current image
+    // resample the accepted reference trajectory onto
+    // the longitudinal positions of the current scan
     result.path_y_mm = detail::resamplePath(
         PathView{ .y_mm = reference.accepted_y_mm, .dx_mm = reference.dx_mm },
         current.width,
@@ -1058,7 +1179,7 @@ AlignedReference detail::alignReference(
     );
 
     // if the shift is not 0.0, apply it to every point
-    if (result.shift.applied_mm > std::numeric_limits<double>::epsilon())
+    if (result.shift.applied_mm != 0.0)
         for (double& y : result.path_y_mm)
             y += result.shift.applied_mm;
 
@@ -1072,20 +1193,23 @@ std::optional<Profile> detail::extractProfile(
     const Settings &settings,
     const std::span<const LocalCrown> fitted
 ) {
+    validateHeightMap(map);
+
     // validate the supplied crown trajectory
     if (path_y_mm.size() != map.width)
         throw std::invalid_argument(
             "Crown trajectory length must match longitudinal sample count"
         );
     // fitted extraction requires a local crown record for every longitudinal position.
-    if (settings.alternate_crown_extraction &&
-        fitted.size() != map.width)
+    const bool use_fitted = !fitted.empty();
+    if (use_fitted && fitted.size() != map.width)
         throw std::invalid_argument(
             "Fitted crown extraction requires local crown data "
             "for every longitudinal position"
         );
-    // ensure the band width is positive
-    if (!std::isfinite(settings.band_width_mm) || settings.band_width_mm < 0.0)
+
+    // ensure the bandwidth is positive
+    if (!std::isfinite(settings.band_width_mm) || settings.band_width_mm <= 0.0)
         throw std::invalid_argument("band width must be positive and finite");
     // ensure the min_valid fraction is between 0 and 1 inclusive and is finite.
     if (!std::isfinite(settings.min_valid_fraction) || settings.min_valid_fraction < 0.0 || settings.min_valid_fraction > 1.0)
@@ -1109,6 +1233,15 @@ std::optional<Profile> detail::extractProfile(
     size_t new_valid_count = 0;
 
     for (size_t i = 0; i < map.width; i++) {
+        // (7.3) Alternate Extraction: fitted crown
+        if (settings.alternate_crown_extraction &&
+            fitted[i].peak &&
+            std::isfinite(fitted[i].peak->z_mm)) {
+            result.raw_elevation_mm.push_back(fitted[i].peak->z_mm);
+            new_valid_count++;
+            continue;
+        }
+        scratch.clear();
         const double y_c_mm = path_y_mm[i];
 
         // (7.1) extract points within W_b of the path_y_mm at that index
@@ -1119,16 +1252,6 @@ std::optional<Profile> detail::extractProfile(
                 if (const double z = map.data[index]; std::isfinite(z))
                     scratch.push_back(z);
             }
-        }
-
-        // (7.3) Alternate Extraction: fitted crown
-        if (settings.alternate_crown_extraction && // if the alternate crown extraction is enabled
-            fitted[i].peak.has_value()) // ensure that the fit is valid, if not fall back on median method
-        {
-            result.raw_elevation_mm.push_back(fitted[i].peak->z_mm);
-            new_valid_count++; // increment valid counts, since we added a valid value
-            scratch.clear();
-            continue;
         }
 
         // (7.2) Default extraction: crown-band median
