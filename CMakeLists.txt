@@ -149,6 +149,10 @@ add_executable(registration_cli
         include/IRRegistrationExceptions.h
         include/IRRegistrationImpl.h
         include/IRRegistrationTypes.h
+        include/Method6.hpp
+        include/MethodB6Impl.hpp
+        include/MethodB6Types.hpp
+        src/MethodB6.cpp
 )
 target_include_directories(registration_cli PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
 
